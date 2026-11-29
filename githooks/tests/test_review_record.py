@@ -16,6 +16,13 @@ SPEC = importlib.util.spec_from_file_location('review_record', SCRIPT)
 MODULE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MODULE)
 BASE, HEAD, PRIOR = 'a' * 40, 'b' * 40, 'c' * 40
+EXPECTED_REQUIREMENTS = {'R1': 'First page starts at offset zero'}
+
+
+def inventory_args(folder):
+    path = folder / 'expected-requirements.json'
+    path.write_text(json.dumps(EXPECTED_REQUIREMENTS))
+    return ['--expected-requirements', str(path)]
 
 
 def record():
@@ -49,7 +56,7 @@ class ReviewRecordTests(unittest.TestCase):
     def evaluate(self, value, **options):
         params = {'expected_profile': 'general', 'expected_base': BASE, 'expected_head': HEAD,
                   'changed_files': ['src/paging.py'], 'required_checks': ['tests'],
-                  'policy_known': True}
+                  'policy_known': True, 'expected_requirements': EXPECTED_REQUIREMENTS}
         params.update(options)
         return MODULE.evaluate(value, **params)
 
@@ -70,10 +77,10 @@ class ReviewRecordTests(unittest.TestCase):
         value = record()
         value['contract'] = {'state': 'none', 'evidence': []}
         value['requirements'] = []
-        self.assertEqual('APPROVE', self.evaluate(value)['verdict'])
+        self.assertEqual('APPROVE', self.evaluate(value, expected_requirements=None)['verdict'])
         value['contract'] = {'state': 'unavailable', 'evidence': ['issue API unavailable']}
         value['claimed_verdict'] = 'NEEDS_REVIEW'
-        self.assertEqual('NEEDS_REVIEW', self.evaluate(value)['verdict'])
+        self.assertEqual('NEEDS_REVIEW', self.evaluate(value, expected_requirements=None)['verdict'])
 
     def test_reverted_delta_path_requires_documented_full_fallback(self):
         value = record()
@@ -129,19 +136,21 @@ class ReviewRecordTests(unittest.TestCase):
 
     def test_author_recorded_criterion_is_met_and_disclosed(self):
         value = record()
+        criterion = 'The paid probe has run once and its result is recorded in docs/probe.md'
         value['requirements'][0].update(
-            text='The paid probe has run once and its result is recorded in docs/probe.md',
+            text=criterion,
             implementation=['docs/probe.md:1-30'],
             verification=['author-recorded:docs/probe.md:1-30', 'author-recorded:pr-comment:42'],
             verification_basis='author-recorded')
         value['verification_gaps'] = [{'id': 'raw-probe-artifacts', 'material': False,
                                        'evidence': ['raw logs kept outside the repository']}]
-        result = self.evaluate(value)
+        result = self.evaluate(value, expected_requirements={'R1': criterion})
         self.assertEqual('APPROVE', result['verdict'])
         self.assertEqual(['R1'], result['author_recorded_requirements'])
         value['verification_gaps'][0]['material'] = True
         value['claimed_verdict'] = 'NEEDS_REVIEW'
-        self.assertIn('material gap: raw-probe-artifacts', self.evaluate(value)['incomplete_reasons'])
+        self.assertIn('material gap: raw-probe-artifacts',
+                      self.evaluate(value, expected_requirements={'R1': criterion})['incomplete_reasons'])
         value = record()
         value['requirements'][0].update(state='unverified', verification=[],
                                         verification_basis='author-recorded')
@@ -197,10 +206,11 @@ class ReviewRecordTests(unittest.TestCase):
         value = record()
         value['profile'] = 'aura-peer'
         value['findings'] = [finding(defect=False)]
-        self.assertEqual('APPROVE', self.evaluate(value, expected_profile='aura-peer')['verdict'])
+        self.assertEqual('APPROVE', self.evaluate(
+            value, expected_profile='aura-peer', expected_requirements=EXPECTED_REQUIREMENTS)['verdict'])
         value['profile'] = 'aura-self'
         value['claimed_verdict'] = 'REQUEST_CHANGES'
-        result = self.evaluate(value, expected_profile='aura-self')
+        result = self.evaluate(value, expected_profile='aura-self', expected_requirements=EXPECTED_REQUIREMENTS)
         self.assertEqual([], result['blockers'])
         self.assertEqual(['F1'], result['self_disqualifying'])
 
@@ -327,7 +337,7 @@ class ReviewRecordTests(unittest.TestCase):
             changed.write_text(json.dumps(['src/paging.py']))
             args = [sys.executable, str(SCRIPT), str(artifact), '--expected-profile', 'general', '--expected-base', BASE,
                     '--expected-head', HEAD, '--changed-files', str(changed),
-                    '--require-check', 'tests', '--policy-known']
+                    '--require-check', 'tests', '--policy-known', *inventory_args(folder)]
             for state, expected_code in [('passed', 0), ('pending', 1)]:
                 value = record()
                 value['timing'] = {'elapsed_seconds': 5, 'active_review_seconds': 3,
@@ -508,7 +518,7 @@ class SkillIdentityTests(unittest.TestCase):
             artifact.write_text(json.dumps(value))
             args = [sys.executable, str(SCRIPT), str(artifact), '--expected-profile', 'general',
                     '--expected-base', BASE, '--expected-head', HEAD, '--changed-files', str(changed),
-                    '--require-check', 'tests', '--policy-known']
+                    '--require-check', 'tests', '--policy-known', *inventory_args(folder)]
             for extra, code in [(['--expected-skill-version', '2.7.0'], 0),
                                 (['--expected-skill-version', '2.6.0'], 2),
                                 (['--expected-skill-fingerprint', 'e' * 64], 0),
@@ -879,7 +889,7 @@ class RunStatusTests(unittest.TestCase):
             changed.write_text(json.dumps(['src/paging.py']))
             args = [sys.executable, str(SCRIPT), str(artifact), '--expected-profile', 'general',
                     '--expected-base', BASE, '--expected-head', HEAD, '--changed-files', str(changed),
-                    '--require-check', 'tests', '--policy-known']
+                    '--require-check', 'tests', '--policy-known', *inventory_args(folder)]
             artifact.write_text(json.dumps(record()))
             result = subprocess.run(args, capture_output=True, text=True)
             self.assertEqual(0, result.returncode, result.stdout + result.stderr)
@@ -898,7 +908,7 @@ class RunStatusTests(unittest.TestCase):
             artifact.write_text(json.dumps(scoped(current())))
             args = [sys.executable, str(SCRIPT), str(artifact), '--expected-profile', 'general',
                     '--expected-base', BASE, '--expected-head', HEAD, '--changed-files', str(changed),
-                    '--require-check', 'tests', '--policy-known']
+                    '--require-check', 'tests', '--policy-known', *inventory_args(folder)]
             result = subprocess.run(args, capture_output=True, text=True)
             self.assertEqual(1, result.returncode, result.stdout + result.stderr)
             output = json.loads(result.stdout)
@@ -1142,7 +1152,7 @@ class BaselineIdentityTests(unittest.TestCase):
             args = [sys.executable, str(SCRIPT), str(artifact), '--expected-profile', 'general',
                     '--expected-base', BASE, '--expected-head', HEAD, '--changed-files', str(changed),
                     '--require-check', 'tests', '--policy-known', '--baseline-head', PRIOR,
-                    '--delta-files', str(delta), '--expected-previous-head', PRIOR]
+                    '--delta-files', str(delta), '--expected-previous-head', PRIOR, *inventory_args(folder)]
             trusted = ['--expected-skill-version', '2.7.0', '--expected-skill-fingerprint', 'e' * 64,
                        '--expected-model-family', 'claude', '--expected-previous-skill-version', '2.6.0',
                        '--expected-previous-skill-fingerprint', 'f' * 64,
@@ -1179,7 +1189,8 @@ class AnchorShapeTests(unittest.TestCase):
         value['claimed_verdict'] = 'APPROVE'
         return MODULE.evaluate(value, expected_profile='general', expected_base=BASE,
                                expected_head=HEAD, changed_files=['src/paging.py'],
-                               required_checks=['tests'], policy_known=True)
+                               required_checks=['tests'], policy_known=True,
+                               expected_requirements=EXPECTED_REQUIREMENTS)
 
     def test_string_and_object_anchors_are_accepted_without_reading_targets(self):
         accepted = [
@@ -1245,6 +1256,7 @@ class NonBlockingTests(unittest.TestCase):
 
     def evaluate(self, value, **options):
         options.setdefault('expected_profile', value['profile'])
+        options.setdefault('expected_requirements', EXPECTED_REQUIREMENTS)
         return ReviewRecordTests.evaluate(self, value, **options)
 
     def test_relaxed_peer_minor_does_not_block_and_is_listed(self):
@@ -1397,11 +1409,13 @@ class NonBlockingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             artifact, changed = root / 'review.json', root / 'changed.json'
+            requirements = root / 'expected-requirements.json'
             artifact.write_text(json.dumps(peer(finding(security_boundary=False, non_blocking=relief('guard_bypass')))))
             changed.write_text(json.dumps(['src/paging.py']))
+            requirements.write_text(json.dumps(EXPECTED_REQUIREMENTS))
             args = [sys.executable, str(SCRIPT), str(artifact), '--expected-profile', 'aura-peer',
                     '--expected-base', BASE, '--expected-head', HEAD, '--changed-files', str(changed),
-                    '--require-check', 'tests', '--policy-known']
+                    '--require-check', 'tests', '--policy-known', '--expected-requirements', str(requirements)]
             result = subprocess.run(args, capture_output=True, text=True)
             self.assertEqual(0, result.returncode, result.stdout + result.stderr)
             self.assertEqual(['F1'], json.loads(result.stdout)['non_blocking']['guard_bypass'])
@@ -1412,6 +1426,82 @@ PEER_SPEC = importlib.util.spec_from_file_location('review_record_peer', PEER_SC
 PEER_MODULE = importlib.util.module_from_spec(PEER_SPEC)
 PEER_SPEC.loader.exec_module(PEER_MODULE)
 COPIES = {'code-review-expert2': MODULE, 'pr-review2': PEER_MODULE}
+
+
+class AcceptanceInventoryTests(unittest.TestCase):
+    def test_cli_checks_omitted_criteria_and_preserves_verified_blockers(self):
+        for script, profile in ((SCRIPT, 'general'), (PEER_SCRIPT, 'aura-peer')):
+            with self.subTest(profile=profile):
+                self.check_cli_inventory(script, profile)
+
+    def check_cli_inventory(self, script, profile):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            artifact, changed = root / 'review.json', root / 'changed.json'
+            requirements = root / 'expected-requirements.json'
+            changed.write_text(json.dumps(['src/paging.py']))
+            requirements.write_text(json.dumps({
+                **EXPECTED_REQUIREMENTS, 'R2': 'Empty input returns an empty page',
+                'R3': 'An invalid offset returns an error',
+            }))
+            args = [sys.executable, str(script), str(artifact), '--expected-profile', profile,
+                    '--expected-base', BASE, '--expected-head', HEAD, '--changed-files', str(changed),
+                    '--require-check', 'tests', '--policy-known', '--expected-requirements', str(requirements)]
+            second = {'id': 'R2', 'text': 'Empty input returns an empty page',
+                      'state': 'met', 'implementation': ['src/paging.py:3'],
+                      'verification': ['run:tests:exit-0']}
+            third = {**second, 'id': 'R3', 'text': 'An invalid offset returns an error'}
+            unmet = {**second, 'state': 'unmet', 'implementation': [], 'verification': []}
+            cases = (
+                ('complete', [second, third], 'complete', 'APPROVE', 0, [], []),
+                ('omitted with claimed approval', [third], 'complete', 'APPROVE', 2, None, None),
+                ('omitted', [third], 'incomplete', 'NEEDS_REVIEW', 1, [],
+                 ['missing acceptance criterion: R2']),
+                ('known failure', [unmet, third], 'complete', 'REQUEST_CHANGES', 1, ['requirement:R2'], []),
+                ('known failure and omission', [unmet], 'incomplete', 'REQUEST_CHANGES', 1, ['requirement:R2'],
+                 ['missing acceptance criterion: R3']),
+            )
+            for name, rows, state, verdict, exit_code, blockers, gaps in cases:
+                with self.subTest(name=name):
+                    value = current(profile=profile, claimed_verdict=verdict, claimed_run_status=state)
+                    value['requirements'].extend(rows)
+                    artifact.write_text(json.dumps(value))
+                    result = subprocess.run(args, capture_output=True, text=True)
+                    self.assertEqual(exit_code, result.returncode, result.stdout + result.stderr)
+                    output = json.loads(result.stdout)
+                    self.assertEqual(exit_code != 2, output['valid'])
+                    if exit_code == 2:
+                        self.assertEqual('NEEDS_REVIEW', output['verdict'])
+                    else:
+                        self.assertEqual(verdict, output['verdict'])
+                        self.assertEqual(blockers, output['blockers'])
+                        self.assertEqual(gaps, output['incomplete_reasons'])
+
+    def test_resolved_contract_requires_an_inventory_even_for_legacy_records(self):
+        for module, profile in ((MODULE, 'general'), (PEER_MODULE, 'aura-peer'), (PEER_MODULE, 'aura-self')):
+            for fixture in (record, current):
+                with self.subTest(profile=profile, fixture=fixture.__name__):
+                    value = fixture()
+                    value.update(profile=profile, requirements=[])
+                    options = {'expected_profile': profile, 'expected_base': BASE, 'expected_head': HEAD,
+                               'changed_files': ['src/paging.py'], 'required_checks': ['tests'],
+                               'policy_known': True}
+                    with self.assertRaises(module.InvalidRecord):
+                        module.evaluate(value, **options)
+                    self.assertEqual('APPROVE', module.evaluate(
+                        value, expected_requirements={}, **options)['verdict'])
+                    value['claimed_verdict'] = 'NEEDS_REVIEW'
+                    if fixture is current:
+                        value['claimed_run_status'] = 'incomplete'
+                    result = module.evaluate(value, **options)
+                    self.assertIn('acceptance criteria inventory unresolved', result['incomplete_reasons'])
+
+    def test_changed_criterion_text_does_not_satisfy_expected_id(self):
+        with self.assertRaisesRegex(PEER_MODULE.InvalidRecord, 'criterion text differs'):
+            PEER_MODULE.evaluate(
+                peer(), expected_profile='aura-peer', expected_base=BASE, expected_head=HEAD,
+                changed_files=['src/paging.py'], required_checks=['tests'], policy_known=True,
+                expected_requirements={'R1': 'First page starts at offset one'})
 
 
 def open_boundary(value, gap_id='G1', material=True):
@@ -1426,7 +1516,8 @@ class BoundaryGapTests(unittest.TestCase):
 
     def evaluate(self, module, value, **options):
         params = {'expected_profile': value['profile'], 'expected_base': BASE, 'expected_head': HEAD,
-                  'changed_files': ['src/paging.py'], 'required_checks': ['tests'], 'policy_known': True}
+                  'changed_files': ['src/paging.py'], 'required_checks': ['tests'], 'policy_known': True,
+                  'expected_requirements': EXPECTED_REQUIREMENTS}
         params.update(options)
         return module.evaluate(value, **params)
 

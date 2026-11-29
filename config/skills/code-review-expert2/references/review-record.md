@@ -10,6 +10,14 @@ fabricating revisions, gate outcomes or inspection.
 
 ## Contract traceability
 
+For a resolved contract, save expected-requirements.json alongside review.json before
+drafting the review record. Read the applicable issue, PR body, approved brief, user
+requirements and authorized scope changes directly. Assign stable IDs to the explicit
+acceptance criteria and save a JSON object mapping each ID to its exact criterion text. Keep the
+contract source references with the inventory. Use the same IDs and text in review.json.
+Use an empty object only after verifying that the contract has no explicit criteria.
+If the inventory cannot be established, report the limit. Refresh it when the contract changes.
+
 Give every explicit acceptance criterion an ID and text, implementation locations and
 verification references. Mark each met, unmet, partial or unverified. A met criterion needs
 both implementation and verification evidence; verified static reasoning can be named as
@@ -271,7 +279,12 @@ Run the bundled [validator](../scripts/review_record.py) with review.json,
 --expected-profile from the trusted invocation mode (never copied from the record),
 --expected-base and --expected-head from a fresh trusted target read, and --changed-files
 pointing to a JSON array of all current changed paths from the verified diff. Supply
---expected-patch-digest for dirty input, --baseline-head and --delta-files for delta reuse,
+--expected-requirements pointing to the independently captured expected-requirements.json
+for a resolved contract in any profile. A missing inventory or expected criterion keeps the review
+incomplete. If no verified blocker already determines the verdict, the result is
+NEEDS_REVIEW. A recorded unmet criterion still blocks. Mismatched expected criterion text
+invalidates the record. A general review with no applicable contract can proceed without an inventory.
+Supply --expected-patch-digest for dirty input, --baseline-head and --delta-files for delta reuse,
 and repeat --require-check for each required gate/pass from trusted policy and the review
 plan. Requiredness and completeness of that list must be resolved outside the artifact;
 do not trust the record to define its own policy. Pass --policy-known only after that step.

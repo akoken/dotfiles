@@ -1,43 +1,79 @@
-#!/usr/bin/env bash
-# Claude Code statusline: directory, git branch, model, caveman badge.
-# Reads the session JSON Claude Code sends on stdin and prints a single line.
-set -u
+#!/bin/bash
+# Claude Code statusLine: single compact line with subtle ANSI colors.
+# Segments (each omitted gracefully when its data is absent):
+#   1. model display name
+#   2. current directory name + git branch (when cwd is inside a repo)
+#   3. context window usage percentage
+#   4. rate limit usage: 5-hour and weekly, when reported
 
-input="$(cat)"
+input=$(cat)
 
-json_field() {
-  # $1: jq path. Empty string when jq is missing or the field is absent.
-  [ -n "${HAS_JQ:-}" ] || return 0
-  printf '%s' "$input" | jq -r "$1 // empty" 2>/dev/null
-}
+GREY=$'\033[90m'
+BLUE=$'\033[34m'
+CYAN=$'\033[36m'
+YELLOW=$'\033[33m'
+MAGENTA=$'\033[35m'
+RESET=$'\033[0m'
 
-command -v jq >/dev/null 2>&1 && HAS_JQ=1
+model=$(printf '%s' "$input" | jq -r '.model.display_name // empty')
+cwd=$(printf '%s' "$input" | jq -r '.workspace.current_dir // empty')
+used_pct=$(printf '%s' "$input" | jq -r '.context_window.used_percentage // empty')
+five_hour=$(printf '%s' "$input" | jq -r '.rate_limits.five_hour.used_percentage // empty')
+seven_day=$(printf '%s' "$input" | jq -r '.rate_limits.seven_day.used_percentage // empty')
 
-dim=$'\033[2m'
-cyan=$'\033[36m'
-green=$'\033[32m'
-reset=$'\033[0m'
+segments=()
 
-cwd="$(json_field '.workspace.current_dir')"
-[ -n "$cwd" ] || cwd="$PWD"
-model="$(json_field '.model.display_name')"
+# 1. model
+[ -n "$model" ] && segments+=("${GREY}${model}${RESET}")
 
-branch=""
-if command -v git >/dev/null 2>&1; then
-  branch="$(git -C "$cwd" --no-optional-locks symbolic-ref --quiet --short HEAD 2>/dev/null)"
-  if [ -n "$branch" ] && [ -n "$(git -C "$cwd" --no-optional-locks status --porcelain 2>/dev/null)" ]; then
-    branch="$branch*"
+# 2. directory name + git branch
+if [ -n "$cwd" ]; then
+  dir_name=$(basename "$cwd")
+  dir_segment="${BLUE}${dir_name}${RESET}"
+  if git -C "$cwd" --no-optional-locks rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    branch=$(git -C "$cwd" --no-optional-locks symbolic-ref --short HEAD 2>/dev/null)
+    [ -z "$branch" ] && branch=$(git -C "$cwd" --no-optional-locks rev-parse --short HEAD 2>/dev/null)
+    [ -n "$branch" ] && dir_segment="${dir_segment} ${CYAN}${branch}${RESET}"
   fi
+  segments+=("$dir_segment")
 fi
 
-# Caveman renders its own badge (empty when the mode is off) from the same JSON.
-caveman=""
-badge_script="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/caveman-statusline.sh"
-[ -x "$badge_script" ] && caveman="$(printf '%s' "$input" | bash "$badge_script" 2>/dev/null)"
+# 3. context window usage
+if [ -n "$used_pct" ]; then
+  ctx_pct=$(printf '%.0f' "$used_pct" 2>/dev/null)
+  [ -n "$ctx_pct" ] && segments+=("${YELLOW}ctx ${ctx_pct}%${RESET}")
+fi
 
-out="${cyan}$(basename "$cwd")${reset}"
-[ -n "$branch" ] && out="$out ${green}${branch}${reset}"
-[ -n "$model" ] && out="$out ${dim}${model}${reset}"
-[ -n "$caveman" ] && out="$out $caveman"
+# 4. rate limit usage (5-hour and weekly, each optional)
+rate_segment=""
+if [ -n "$five_hour" ]; then
+  five_pct=$(printf '%.0f' "$five_hour" 2>/dev/null)
+  [ -n "$five_pct" ] && rate_segment="5h ${five_pct}%"
+fi
+if [ -n "$seven_day" ]; then
+  week_pct=$(printf '%.0f' "$seven_day" 2>/dev/null)
+  if [ -n "$week_pct" ]; then
+    [ -n "$rate_segment" ] && rate_segment="${rate_segment} "
+    rate_segment="${rate_segment}7d ${week_pct}%"
+  fi
+fi
+[ -n "$rate_segment" ] && segments+=("${MAGENTA}${rate_segment}${RESET}")
 
-printf '%s\n' "$out"
+out=""
+for seg in "${segments[@]}"; do
+  if [ -n "$out" ]; then
+    out="${out} ${GREY}|${RESET} ${seg}"
+  else
+    out="$seg"
+  fi
+done
+
+printf '%s' "$out"
+
+# preserve the caveman plugin badge (if active) alongside the status line
+CAVEMAN_SCRIPT="$HOME/.claude/hooks/caveman-statusline.sh"
+if [ -f "$CAVEMAN_SCRIPT" ]; then
+  # hide the cached savings suffix; it only refreshes on /caveman-stats
+  caveman_out=$(CAVEMAN_STATUSLINE_SAVINGS=0 bash "$CAVEMAN_SCRIPT" 2>/dev/null)
+  [ -n "$caveman_out" ] && printf '  %s' "$caveman_out"
+fi

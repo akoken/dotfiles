@@ -218,7 +218,7 @@ def invalid_run_status(error):
 
 
 def evaluate(record, *, expected_profile, expected_base, expected_head, changed_files, required_checks=(),
-             policy_known=False, expected_patch_digest=None, baseline_head=None,
+             policy_known=False, expected_requirements=None, expected_patch_digest=None, baseline_head=None,
              delta_files=None, expected_skill_version=None, expected_skill_fingerprint=None,
              expected_previous_head=None, expected_model_family=None,
              expected_previous_skill_version=None, expected_previous_skill_fingerprint=None,
@@ -316,6 +316,14 @@ def evaluate(record, *, expected_profile, expected_base, expected_head, changed_
                 profile == 'aura-self' and contract['state'] != 'resolved'):
             unresolved = True
         linked(contract, 'contract unresolved', 'contract', unresolved, contract['evidence'])
+        if expected_requirements is None:
+            if contract['state'] == 'resolved':
+                incomplete('acceptance criteria inventory unresolved', 'requirements', UNKNOWN, None,
+                           ['validator: --expected-requirements not supplied'])
+            expected_requirements = {}
+        require(isinstance(expected_requirements, dict)
+                and all(text(key) and text(value) for key, value in expected_requirements.items()),
+                'expected acceptance criteria must map IDs to criterion text')
 
         coverage = record['coverage']
         require(coverage['mode'] in ('full', 'delta'), 'coverage mode')
@@ -496,8 +504,17 @@ def evaluate(record, *, expected_profile, expected_base, expected_head, changed_
                 self_findings.add(finding['id'])
 
         author_recorded = set()
-        for criterion in object_list(record, 'requirements'):
+        criteria = object_list(record, 'requirements')
+        recorded_ids = {criterion['id'] for criterion in criteria}
+        for criterion_id in sorted(expected_requirements.keys() - recorded_ids):
+            incomplete('missing acceptance criterion: ' + criterion_id, 'requirement:' + criterion_id,
+                       UNKNOWN, None, ['validator: expected acceptance criterion absent from record'])
+        for criterion in criteria:
             require(text(criterion['text']), 'requirement text')
+            criterion_id = criterion['id']
+            require(criterion_id not in expected_requirements
+                    or criterion['text'] == expected_requirements[criterion_id],
+                    'acceptance criterion text differs from expected: ' + criterion_id)
             require(criterion['state'] in ('met', 'unmet', 'partial', 'unverified'), 'requirement state')
             references(criterion['implementation'], 'requirement implementation', criterion['state'] == 'met')
             references(criterion['verification'], 'requirement verification', criterion['state'] == 'met')
@@ -604,6 +621,7 @@ def main():
     parser.add_argument('--baseline-head')
     parser.add_argument('--delta-files')
     parser.add_argument('--require-check', action='append', default=[])
+    parser.add_argument('--expected-requirements', help='JSON object mapping acceptance criterion IDs to text')
     parser.add_argument('--policy-known', action='store_true')
     parser.add_argument('--expected-skill-version')
     parser.add_argument('--expected-skill-fingerprint')
@@ -627,10 +645,15 @@ def main():
     if missing:
         parser.error('missing required arguments: ' + ', '.join(missing))
     try:
+        expected_requirements = None
+        if args.expected_requirements is not None:
+            expected_requirements = read_json(args.expected_requirements)
+            require(expected_requirements is not None, 'expected acceptance criteria must map IDs to criterion text')
         result = evaluate(read_json(args.record), expected_profile=args.expected_profile,
                           expected_base=args.expected_base,
                           expected_head=args.expected_head, changed_files=read_json(args.changed_files),
                           required_checks=args.require_check, policy_known=args.policy_known,
+                          expected_requirements=expected_requirements,
                           expected_patch_digest=args.expected_patch_digest, baseline_head=args.baseline_head,
                           delta_files=read_json(args.delta_files) if args.delta_files else None,
                           expected_skill_version=args.expected_skill_version,

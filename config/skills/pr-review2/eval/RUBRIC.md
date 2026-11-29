@@ -44,6 +44,11 @@ not real incidents, a complete behavioral benchmark, or evidence of production r
 
 ## Scoring
 
+The validator's deterministic regression runs through its CLI with an independently
+supplied acceptance criterion inventory. It covers a fully verified record, an omitted
+required criterion, and a recorded unmet criterion. These test record completeness and
+decision precedence. Case 06 tests whether the reviewer detects the underlying omission.
+
 Score against the oracle only after preserving the reviewer's raw output. Record the
 reviewer identity fields that results/README.md lists (reviewer `pr-review2`, its
 `metadata.version`, package fingerprint, case ID, host and model id), plus tool policy,
