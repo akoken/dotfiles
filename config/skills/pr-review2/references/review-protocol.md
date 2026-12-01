@@ -150,6 +150,8 @@ which real defects the review can report.
    round or model family evidence also requires full review; never guess history from
    comment/commit counts. Refresh affected test/config/security evidence at the current head;
    delta eligibility does not transfer an old required-check result to a new revision.
+   Under an issue-bound review scope, a changed contract means a changed frozen criterion or
+   base; an author's change to their own stated contract is reviewed as a delta.
 4. After three review/fix rounds, if blockers remain or further automated churn would be
    needed, pause the automatic fix/review loop and request human reassessment. Report the
    current blockers and evidence, then add an approach reassessment: list the defect classes
