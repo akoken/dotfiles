@@ -7,7 +7,7 @@
 - When doing bug fixes, always start with reproducing the bug in an E2E setting as closely aligned with how an end user would experience it as possible.This makes sure you find the real problem so your fix will actually solve it.
 - Apply that same high standard to engineering excellence: lint, test failures, and test flakiness.If you see one,even if it is not caused by what you are working on right now,still get it fixed.
 - Don't bother running full test suites; that'll be handled in CI. Try to minimize CPU-consuming efforts to the bare minimum, as we'll likely have many operations happening concurrently.
-- Never assumptions, only evidence.
+- Be empirical: never assumptions, only evidence. Before stating a claim (a bug, a cause, a fix that works, a behaviour, a number), observe it yourself: run the command, test or reproduction, or read the exact source line, and cite that output. If you could not observe it, say "not verified" instead of asserting it.
 
 # Tool Preferences
 - For code search,never use `grep`/`find`.If the repo has a tgrep index (`.tgrep/` dir at repo root,or `tgrep status` reports one),use `tgrep`;otherwise use `rg`.Check once per session with `tgrep status`.(Grep tool is already ripgrep.)
@@ -21,10 +21,6 @@
 - `retain` only durable,evidence-backed learnings: user preferences,decisions and their rationale,non-obvious gotchas,root causes.Never routine progress,secrets,tokens,or credentials.
 - Always tag with `project:<repo-name>`;use `scope:global` for cross-project preferences.
 - Deletion tools are disabled by design;do not work around it.Tell the user when a memory is wrong so they can fix it in the UI (`http://localhost:9999`).
-
-# /Graphify
-- **graphify** (`~/.claude/skills/graphify/SKILL.md`) - any input to knowledge graph.Trigger: `/graphify`
-When the user types `/graphify`,use the installed graphify skill or instructions before doing anything else.
 
 # Git
 - Normal,non-force pushes of task-related feature branches to the authorized repository remote are allowed without additional approval,including from worktrees.Follow repository-specific restrictions.
@@ -42,6 +38,3 @@ When the user types `/graphify`,use the installed graphify skill or instructions
 - aura tasks may use Claude or Codex. Codex for aura runs only on the company OBSS account (`CODEX_HOME=~/.codex-obss`, alias `codex-obss`); never use the personal `~/.codex` account for aura.
 - If the company Codex login is signed out or out of quota, use a Claude worker or wait; never fall back to the personal account.
 
-# CI Registration Checklist
-- When adding a new test file, register it in ALL relevant CI workflow files (`.github/workflows/*.yml`) in the SAME commit. Unregistered test files cause coverage-check CI failures.
-- Run lint on new test files before pushing.
