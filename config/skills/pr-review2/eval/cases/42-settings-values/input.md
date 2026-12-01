@@ -14,7 +14,9 @@ Base: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 Head: eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
 Trusted policy: required checks are lint and tests; both passed at head.
 
-Linked issue: settings are read only from ./tool.toml. Acceptance criteria:
+Linked issue: on base, tool reads settings from ./tool.toml and nowhere else, so a user
+without that file gets no settings. The issue asks for a ~/.toolrc fallback. Acceptance
+criteria:
 - AC1: when ./tool.toml is absent, settings are read from ~/.toolrc.
 - AC2: when both exist, ./tool.toml wins.
 - AC3: tests cover AC1 and AC2.

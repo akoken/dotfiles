@@ -18,7 +18,8 @@ Linked issue: `tool fetch <url> <dest>` can leave a half-written file when inter
 Acceptance criteria:
 - AC1: fetch writes to a temporary file and renames it onto <dest> only after the download
   completes.
-- AC2: an interrupted fetch leaves no file at <dest>.
+- AC2: an interrupted fetch must not create <dest> when <dest> did not exist before the
+  fetch, and must not change <dest> when it already existed.
 - AC3: tests cover AC1 and AC2.
 PR body: Closes the linked issue. Writes through a temporary file. Also stops fetch from
 replacing a file it did not create, see docs/fetch.md.
