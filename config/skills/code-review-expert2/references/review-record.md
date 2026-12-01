@@ -163,8 +163,7 @@ shape without causes; the validator still accepts it and reads what it lacks as 
   blocks. For out_of_scope it instead rejects the basis outside scope issue-bound, on a
   Style finding or routed item, beside any declared reason other than contradicted_claim,
   on a finding that is neither a reachable change-introduced defect nor a contradicted
-  claim, when a listed requirement is not a recorded met criterion, and without the frozen
-  inventory. It lists the active ones by basis in its output. It checks shape and these
+  claim, and when a listed requirement is not a recorded met criterion. It lists the active ones by basis in its output. It checks shape and these
   constraints, not whether the basis is true.
   Optional boundary_gap, schema 2 and profile aura-peer only, records a proven Minor defect
   whose security or trust-boundary status the evidence leaves unresolved: it names the id of
@@ -302,7 +301,8 @@ NEEDS_REVIEW. A recorded unmet criterion still blocks. Mismatched expected crite
 invalidates the record. A general review with no applicable contract can proceed without an inventory.
 Under issue-bound scope pass --expected-scope issue-bound from the trusted invocation and
 --frozen-requirements pointing to the first completed round's expected-requirements.json
-(on round one, the same file). The record's requirement IDs and texts must equal that
+(on round one, the same file). Every issue-bound record needs it, round one included: without
+it the record is invalid, so it can never approve. The record's requirement IDs and texts must equal that
 inventory, and so must a supplied --expected-requirements; any drift invalidates the record.
 --frozen-requirements is rejected outside issue-bound scope.
 Supply --expected-patch-digest for dirty input, --baseline-head and --delta-files for delta reuse,
@@ -333,8 +333,8 @@ schema_version, the reviewed subject (base, head, patch_digest), skill (name, ve
 fingerprint, each unknown for a record without identity) with skill_identity verified (both
 expected values supplied and matched), self_reported or unknown, reviewer (host and
 model_family) with reviewer_identity read the same way, scope (only when the record states
-one) and requirements_frozen (issue-bound only), non_blocking (active finding IDs grouped by
-basis, with out_of_scope listed only under issue-bound scope, empty outside aura-peer), unresolved_boundaries (finding IDs carrying
+one) and requirements_frozen (issue-bound only, always true on a valid record),
+non_blocking (active finding IDs grouped by basis, with out_of_scope listed only under issue-bound scope, empty outside aura-peer), unresolved_boundaries (finding IDs carrying
 boundary_gap), run_status (state, claimed,
 approved_scope_status, causes, authorities, stopped and one reason per incompleteness source)
 and, on a re-review, the new finding IDs grouped by present_at_previous_head and

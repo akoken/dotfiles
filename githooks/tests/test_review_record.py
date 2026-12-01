@@ -1767,15 +1767,23 @@ class IssueBoundScopeTests(unittest.TestCase):
                                                       frozen_requirements=changed_text)['verdict'])
         self.each_copy(check)
 
-    def test_out_of_scope_needs_the_frozen_inventory(self):
+    def test_issue_bound_scope_needs_the_frozen_inventory_on_every_round(self):
         def check(module):
-            value = bound(finding(security_boundary=False, non_blocking=outside()))
-            with self.assertRaisesRegex(module.InvalidRecord, 'frozen'):
-                self.evaluate(module, value, frozen_requirements=None)
-            value = bound()
-            result = self.evaluate(module, value, frozen_requirements=None)
+            first_round = bound()
+            rereview = bound()
+            rereview['rereview'] = {'previous_head': PRIOR, 'prior_finding_ids': []}
+            cases = (bound(finding(security_boundary=False, non_blocking=outside())), first_round, rereview,
+                     bound(finding(), claimed_verdict='REQUEST_CHANGES'))
+            for value in cases:
+                with self.subTest(record=value):
+                    with self.assertRaisesRegex(module.InvalidRecord, 'frozen first-round inventory'):
+                        self.evaluate(module, value, frozen_requirements=None)
+            # Healthy control: round one supplies its own inventory as the frozen one.
+            result = self.evaluate(module, bound(), frozen_requirements=dict(EXPECTED_REQUIREMENTS))
             self.assertEqual('APPROVE', result['verdict'])
-            self.assertFalse(result['requirements_frozen'])
+            self.assertTrue(result['requirements_frozen'])
+            result = self.evaluate(module, rereview)
+            self.assertEqual('APPROVE', result['verdict'])
             for frozen in ({}, {'R1': ''}, ['R1'], {'': 'x'}):
                 with self.subTest(frozen=frozen):
                     with self.assertRaisesRegex(module.InvalidRecord, 'frozen'):

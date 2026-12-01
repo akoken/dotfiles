@@ -253,14 +253,14 @@ that criterion's branch-2 failure, not a note.
 
 The criteria change only through an edit of the linked issue or a recorded maintainer
 decision. The author's PR body, a design note and the reviewer never change them, and an
-author's change of their own stated contract is not a changed contract for the protocol's
-full-pass rule. Remedies for notes are suggestions; never prescribe a per-layout or
+author's change of their own stated contract does not by itself trigger a full review
+under the protocol; risk, a changed base or invalidated prior coverage still can. Remedies for notes are suggestions; never prescribe a per-layout or
 per-tool enumeration as a required fix.
 
 The review record states scope issue-bound and marks each note under the review record's
 out_of_scope rule. Keep the first round's expected-requirements.json as the frozen inventory
-and pass it on every round with the trusted scope, so the validator rejects a record whose
-criteria drifted from it.
+and pass it on every round, round one included, with the trusted scope: the validator
+refuses an issue-bound record without it and rejects one whose criteria drifted from it.
 
 Re-review follows the protocol: first round full; from round two, qualified Low/Medium-risk
 delta plus affected callers and old blockers. High risk, invalidated evidence, or a baseline

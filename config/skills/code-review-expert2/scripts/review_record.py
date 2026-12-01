@@ -341,8 +341,11 @@ def evaluate(record, *, expected_profile, expected_base, expected_head, changed_
         require(isinstance(expected_requirements, dict)
                 and all(text(key) and text(value) for key, value in expected_requirements.items()),
                 'expected acceptance criteria must map IDs to criterion text')
+        # Issue-bound scope is judged against the first completed round's inventory, so every
+        # issue-bound record, round one included, needs it; round one passes its own inventory.
+        require(not issue_bound or frozen_requirements is not None,
+                'issue-bound scope needs the frozen first-round inventory (--frozen-requirements)')
         if frozen_requirements is not None:
-            # The first completed round's inventory, passed again on every later round.
             require(issue_bound, 'frozen requirements apply only to issue-bound scope')
             require(isinstance(frozen_requirements, dict) and frozen_requirements
                     and all(text(key) and text(value) for key, value in frozen_requirements.items()),
@@ -512,8 +515,6 @@ def evaluate(record, *, expected_profile, expected_base, expected_head, changed_
                             and len(set(related)) == len(related), 'out_of_scope requirements')
                     require(all(criterion_states.get(item) == 'met' for item in related),
                             'out_of_scope needs each related requirement to be a met requirement')
-                    require(frozen_requirements is not None,
-                            'out_of_scope needs the frozen first-round inventory (--frozen-requirements)')
                     relaxed_reasons = set(declared)
                 else:
                     require(finding['severity'] == 'Minor', 'non_blocking applies only to a Minor finding')
