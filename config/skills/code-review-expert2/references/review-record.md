@@ -18,8 +18,10 @@ contract source references with the inventory. Use the same IDs and text in revi
 Use an empty object only after verifying that the contract has no explicit criteria.
 If the inventory cannot be established, report the limit. Refresh it when the contract changes.
 Under an issue-bound review scope the first completed round's inventory is frozen: keep that
-file and pass it on every later round as the frozen inventory. Only an edit of the linked
-issue or a recorded maintainer decision replaces it, with a new file that cites that change.
+file and pass it on every later round as the frozen inventory. An empty object is a
+verified-empty inventory (no explicit criteria, or a missing issue reference that still
+blocks). Only an edit of the linked issue or a recorded maintainer decision replaces it,
+with a new file that cites that change.
 
 Give every explicit acceptance criterion an ID and text, implementation locations and
 verification references. Mark each met, unmet, partial or unverified. A met criterion needs
@@ -303,7 +305,8 @@ Under issue-bound scope pass --expected-scope issue-bound from the trusted invoc
 --frozen-requirements pointing to the first completed round's expected-requirements.json
 (on round one, the same file). Every issue-bound record needs it, round one included: without
 it the record is invalid, so it can never approve. The record's requirement IDs and texts must equal that
-inventory, and so must a supplied --expected-requirements; any drift invalidates the record.
+inventory, and so must a supplied --expected-requirements, an explicitly empty one included;
+any drift invalidates the record.
 --frozen-requirements is rejected outside issue-bound scope.
 Supply --expected-patch-digest for dirty input, --baseline-head and --delta-files for delta reuse,
 and repeat --require-check for each required gate/pass from trusted policy and the review

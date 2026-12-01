@@ -1784,10 +1784,47 @@ class IssueBoundScopeTests(unittest.TestCase):
             self.assertTrue(result['requirements_frozen'])
             result = self.evaluate(module, rereview)
             self.assertEqual('APPROVE', result['verdict'])
-            for frozen in ({}, {'R1': ''}, ['R1'], {'': 'x'}):
+            for frozen in ({'R1': ''}, ['R1'], {'': 'x'}):
                 with self.subTest(frozen=frozen):
                     with self.assertRaisesRegex(module.InvalidRecord, 'frozen'):
                         self.evaluate(module, bound(), frozen_requirements=frozen)
+        self.each_copy(check)
+
+    def test_explicit_empty_current_inventory_cannot_skip_the_frozen_match(self):
+        def check(module):
+            value = bound()
+            with self.assertRaisesRegex(module.InvalidRecord, 'differ from the frozen first-round inventory'):
+                self.evaluate(module, value, expected_requirements={})
+            self.assertEqual('APPROVE', self.evaluate(module, value)['verdict'])
+        self.each_copy(check)
+
+    def test_record_side_criterion_drift_is_rejected_with_fixed_trusted_files(self):
+        extra = {'id': 'R2', 'text': 'Empty input returns an empty page', 'state': 'met',
+                 'implementation': ['src/paging.py:3'], 'verification': ['run:tests:exit-0']}
+
+        def check(module):
+            value = bound()
+            value['requirements'].append(extra)
+            with self.assertRaisesRegex(module.InvalidRecord,
+                                        'requirement IDs or text differ from the frozen first-round inventory'):
+                self.evaluate(module, value, expected_requirements=dict(EXPECTED_REQUIREMENTS),
+                              frozen_requirements=dict(FROZEN))
+        self.each_copy(check)
+
+    def test_verified_empty_inventory_keeps_the_missing_issue_blocker(self):
+        def check(module):
+            missing = bound(requirements=[], claimed_verdict='REQUEST_CHANGES',
+                            contract={'state': 'missing_reference', 'evidence': ['PR body names no issue']})
+            result = self.evaluate(module, missing, expected_requirements={}, frozen_requirements={})
+            self.assertEqual('REQUEST_CHANGES', result['verdict'])
+            self.assertEqual(['missing-issue-reference'], result['blockers'])
+            no_criteria = bound(requirements=[])
+            result = self.evaluate(module, no_criteria, expected_requirements={}, frozen_requirements={})
+            self.assertEqual('APPROVE', result['verdict'])
+            with self.assertRaisesRegex(module.InvalidRecord, 'frozen first-round inventory'):
+                self.evaluate(module, no_criteria, expected_requirements={}, frozen_requirements=None)
+            with self.assertRaisesRegex(module.InvalidRecord, 'frozen first-round inventory'):
+                self.evaluate(module, no_criteria, expected_requirements={}, frozen_requirements=dict(FROZEN))
         self.each_copy(check)
 
     def test_scope_is_bound_to_the_trusted_invocation(self):
@@ -1866,6 +1903,11 @@ class IssueBoundScopeTests(unittest.TestCase):
                 output = json.loads(result.stdout)
                 self.assertEqual(['F1'], output['non_blocking']['out_of_scope'])
                 self.assertEqual(('issue-bound', True), (output['scope'], output['requirements_frozen']))
+                empty = root / 'empty-requirements.json'
+                empty.write_text('{}')
+                empty_current = [str(empty) if item == str(requirements) else item for item in bound_args]
+                result = subprocess.run(empty_current, capture_output=True, text=True)
+                self.assertEqual(2, result.returncode, result.stdout + result.stderr)
                 for args in (base, base + ['--expected-scope', 'issue-bound']):
                     result = subprocess.run(args, capture_output=True, text=True)
                     self.assertEqual(2, result.returncode, result.stdout + result.stderr)

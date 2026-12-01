@@ -333,6 +333,8 @@ def evaluate(record, *, expected_profile, expected_base, expected_head, changed_
                 profile == 'aura-self' and contract['state'] != 'resolved'):
             unresolved = True
         linked(contract, 'contract unresolved', 'contract', unresolved, contract['evidence'])
+        # Absent and an explicitly supplied empty inventory differ: only absence skips a match.
+        expected_supplied = expected_requirements is not None
         if expected_requirements is None:
             if contract['state'] == 'resolved':
                 incomplete('acceptance criteria inventory unresolved', 'requirements', UNKNOWN, None,
@@ -347,10 +349,12 @@ def evaluate(record, *, expected_profile, expected_base, expected_head, changed_
                 'issue-bound scope needs the frozen first-round inventory (--frozen-requirements)')
         if frozen_requirements is not None:
             require(issue_bound, 'frozen requirements apply only to issue-bound scope')
-            require(isinstance(frozen_requirements, dict) and frozen_requirements
+            # An empty map is a verified-empty inventory, for example a contract verified to
+            # have no explicit criteria or a missing issue reference that still blocks.
+            require(isinstance(frozen_requirements, dict)
                     and all(text(key) and text(value) for key, value in frozen_requirements.items()),
                     'frozen requirements must map IDs to criterion text')
-            require(not expected_requirements or expected_requirements == frozen_requirements,
+            require(not expected_supplied or expected_requirements == frozen_requirements,
                     'expected acceptance criteria differ from the frozen first-round inventory')
 
         coverage = record['coverage']

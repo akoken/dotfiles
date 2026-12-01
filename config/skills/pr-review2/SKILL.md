@@ -350,8 +350,9 @@ remains, say so first in one plain sentence, for example "Nothing to fix: 0 new 
   inspection. For delta mode add N of M delta files and prior full-pass coverage separately.
 - Risk with blast radius/reversibility reasons, required human scrutiny, rollback evidence,
   and unresolved limits. Do not invent project infrastructure or approval counts.
-- Review scope: full, or issue-bound with the frozen inventory's source and round; list
-  out_of_scope notes under the Should-fix heading with the met criterion each sits beside.
+- Under issue-bound scope only: the review scope, the frozen inventory's source and round,
+  and the out_of_scope notes under the Should-fix heading with the met criterion each sits
+  beside. Other reports carry no scope line.
 - Review round/mode; first-pass published baseline and latest reviewed SHA/round or explicitly
   unavailable; local self baselines are never labeled published. On re-review, the baseline
   identity state from the validator output with the previous skill and reviewer identity;
