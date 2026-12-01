@@ -2,7 +2,7 @@
 name: pr-review2
 description: "Review AURA pull requests for merge readiness, or run pre-PR self-review, with verified findings, safe isolated checkouts, bounded re-review, and explicit incomplete status. Use for AURA PR numbers or self mode; use code-review-expert2 for general repository reviews."
 metadata:
-  version: "2.13.0"
+  version: "2.14.0"
   derived-from: "pr-review 1.10.0"
   tags: [pr-review, merge-readiness, quality-gate, github, aura]
 ---
@@ -146,8 +146,9 @@ Recurring defect classes follow one trigger rule:
   class and sweep the whole reviewed diff and affected callers for every instance of that
   invariant before reporting. Report the found instances as path:line, the search used and
   any scope the sweep did not cover; a partial sweep is reported as partial, not complete.
-- A third instance despite tests that already guard the class calls for a written design
-  note (input contract plus redesign) as the remedy instead of another instance fix.
+- A third instance despite tests that already guard the class suggests a written design
+  note (input contract plus redesign) as the remedy instead of another instance fix: a
+  suggestion in peer mode, a requirement in self mode.
 - A Critical blocker, including one found by a class sweep, is fixed in the PR where it was
   found; never defer it to a follow-up issue. A Minor blocker may move to a follow-up issue
   only under materiality rule 5. Only test infrastructure that widens scope beyond the
@@ -158,7 +159,8 @@ Recurring defect classes follow one trigger rule:
 These rules decide whether a branch-1 defect blocks a peer PR. They never relax branches
 2-6: a failed requirement, a contradicted PR-body claim, a missing issue reference, or an
 introduced required-gate failure blocks as before. Critical semantics do not change: the
-severity table stands, and a change-introduced Critical defect always blocks. Record a
+severity table stands, and a change-introduced Critical defect always blocks, except as a
+note under issue-bound scope below. Record a
 finding relaxed by rule 1, 2, 3 or 5 with its basis in the review record's non_blocking
 field; rule 4 records origin base instead.
 
@@ -214,8 +216,51 @@ already makes it Not ready to merge.
    issue link (basis follow_up, status deferred-with-rationale). The reviewer never opens
    the issue and never defers a finding on the author's behalf.
 
+In peer mode, a remedy is a fix direction, not a design prescription: never require the
+author to enumerate layouts, tools or launcher forms, and never require a written input
+contract as the condition for closing a finding unless the linked issue asks for one.
+
 Self mode applies none of rules 1-5: it is deliberately stricter, see the verdict table and
 [self mode](references/self-mode.md).
+
+### Issue-bound scope (peer mode, opt-in)
+
+Applies only when the invocation or brief states `Review scope: issue-bound`. It is never
+the default: without that line every rule above applies unchanged. It never applies in self
+mode or to a review whose brief states full assurance. The security exemption, the
+severity table and self mode stay unchanged.
+
+The scope is the linked issue's explicit acceptance criteria as recorded in the first
+completed review's expected-requirements inventory, plus regressions against the
+merge-base. A verified finding blocks only when it shows one of:
+
+1. A frozen criterion fails on its own text, inputs or fixtures (branch 2).
+2. A regression against main: an input the merge-base handles correctly in ordinary use
+   now gives a wrong result, lost data or a failed command that the issue does not intend.
+   A refusal that names its reason and keeps a documented way out (for example a citation
+   path) is not a regression; report it as a note.
+3. A security or trust-boundary defect under the security exemption above, including a
+   security property the linked issue or project policy names.
+4. An introduced required-gate failure (branch 6) or a missing issue reference (branch 5).
+
+Every other verified defect is a non-blocking note with its remedy (basis out_of_scope),
+including a Critical false pass on an input the criteria do not name. Whether such a note
+gets a follow-up issue is the author's call; the reviewer never opens one. A contradicted
+PR-body claim that goes beyond the criteria is such a note, and its remedy may be to narrow
+the claim; it blocks only when the claim restates a criterion or a security property. A
+note names the met criterion it sits beside; a finding on a criterion that is not met is
+that criterion's branch-2 failure, not a note.
+
+The criteria change only through an edit of the linked issue or a recorded maintainer
+decision. The author's PR body, a design note and the reviewer never change them, and an
+author's change of their own stated contract does not by itself trigger a full review
+under the protocol; risk, a changed base or invalidated prior coverage still can. Remedies for notes are suggestions; never prescribe a per-layout or
+per-tool enumeration as a required fix.
+
+The review record states scope issue-bound and marks each note under the review record's
+out_of_scope rule. Keep the first round's expected-requirements.json as the frozen inventory
+and pass it on every round, round one included, with the trusted scope: the validator
+refuses an issue-bound record without it and rejects one whose criteria drifted from it.
 
 Re-review follows the protocol: first round full; from round two, qualified Low/Medium-risk
 delta plus affected callers and old blockers. High risk, invalidated evidence, or a baseline
@@ -305,6 +350,9 @@ remains, say so first in one plain sentence, for example "Nothing to fix: 0 new 
   inspection. For delta mode add N of M delta files and prior full-pass coverage separately.
 - Risk with blast radius/reversibility reasons, required human scrutiny, rollback evidence,
   and unresolved limits. Do not invent project infrastructure or approval counts.
+- Under issue-bound scope only: the review scope, the frozen inventory's source and round,
+  and the out_of_scope notes under the Should-fix heading with the met criterion each sits
+  beside. Other reports carry no scope line.
 - Review round/mode; first-pass published baseline and latest reviewed SHA/round or explicitly
   unavailable; local self baselines are never labeled published. On re-review, the baseline
   identity state from the validator output with the previous skill and reviewer identity;

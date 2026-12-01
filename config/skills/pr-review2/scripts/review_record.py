@@ -45,6 +45,15 @@ LINE_BREAK = re.compile(r'[\n\r]')
 # churn on a later round's fix surface, or an author-opened follow-up issue the PR discloses.
 NON_BLOCKING_BASES = ('immaterial', 'guard_bypass', 'fix_surface', 'follow_up')
 NON_BLOCKING_KEYS = {'basis', 'evidence'}
+# Opt-in aura-peer review scope. Absent reads full, the default decision pipeline. Under
+# issue-bound scope a verified finding outside the linked issue's frozen acceptance criteria,
+# regressions against main and named security properties is a note (basis out_of_scope),
+# which may also cover a Critical finding and a PR-body claim that exceeds the criteria.
+SCOPES = ('full', 'issue-bound')
+ISSUE_BOUND = 'issue-bound'
+OUT_OF_SCOPE = 'out_of_scope'
+OUT_OF_SCOPE_KEYS = NON_BLOCKING_KEYS | {'requirements'}
+OUT_OF_SCOPE_REASONS = {'contradicted_claim'}
 
 
 class InvalidRecord(ValueError):
@@ -222,7 +231,7 @@ def evaluate(record, *, expected_profile, expected_base, expected_head, changed_
              delta_files=None, expected_skill_version=None, expected_skill_fingerprint=None,
              expected_previous_head=None, expected_model_family=None,
              expected_previous_skill_version=None, expected_previous_skill_fingerprint=None,
-             expected_previous_model_family=None):
+             expected_previous_model_family=None, expected_scope=None, frozen_requirements=None):
     """Return canonical verdict, run status and reasons, or reject malformed/inconsistent evidence."""
     try:
         require(isinstance(record, dict) and type(record['schema_version']) is int
@@ -257,6 +266,14 @@ def evaluate(record, *, expected_profile, expected_base, expected_head, changed_
         require(expected_patch_digest is None or (isinstance(expected_patch_digest, str)
                 and DIGEST.fullmatch(expected_patch_digest)), 'expected patch digest')
         require(subject['patch_digest'] == expected_patch_digest, 'stale dirty-input digest')
+        require(expected_scope is None or (isinstance(expected_scope, str) and expected_scope in SCOPES),
+                'expected scope')
+        require(current or 'scope' not in record, 'schema 2 field in schema 1 record: scope')
+        scope = record.get('scope', 'full')
+        require(isinstance(scope, str) and scope in SCOPES, 'review scope')
+        require(scope == (expected_scope or 'full'), 'review scope differs from trusted invocation')
+        issue_bound = scope == ISSUE_BOUND
+        require(not issue_bound or profile == 'aura-peer', 'issue-bound scope applies only to the aura-peer profile')
         blockers, gaps, explanations = set(), set(), []
 
         def schema2_field(holder, keys, label, needed):
@@ -316,6 +333,8 @@ def evaluate(record, *, expected_profile, expected_base, expected_head, changed_
                 profile == 'aura-self' and contract['state'] != 'resolved'):
             unresolved = True
         linked(contract, 'contract unresolved', 'contract', unresolved, contract['evidence'])
+        # Absent and an explicitly supplied empty inventory differ: only absence skips a match.
+        expected_supplied = expected_requirements is not None
         if expected_requirements is None:
             if contract['state'] == 'resolved':
                 incomplete('acceptance criteria inventory unresolved', 'requirements', UNKNOWN, None,
@@ -324,6 +343,19 @@ def evaluate(record, *, expected_profile, expected_base, expected_head, changed_
         require(isinstance(expected_requirements, dict)
                 and all(text(key) and text(value) for key, value in expected_requirements.items()),
                 'expected acceptance criteria must map IDs to criterion text')
+        # Issue-bound scope is judged against the first completed round's inventory, so every
+        # issue-bound record, round one included, needs it; round one passes its own inventory.
+        require(not issue_bound or frozen_requirements is not None,
+                'issue-bound scope needs the frozen first-round inventory (--frozen-requirements)')
+        if frozen_requirements is not None:
+            require(issue_bound, 'frozen requirements apply only to issue-bound scope')
+            # An empty map is a verified-empty inventory, for example a contract verified to
+            # have no explicit criteria or a missing issue reference that still blocks.
+            require(isinstance(frozen_requirements, dict)
+                    and all(text(key) and text(value) for key, value in frozen_requirements.items()),
+                    'frozen requirements must map IDs to criterion text')
+            require(not expected_supplied or expected_requirements == frozen_requirements,
+                    'expected acceptance criteria differ from the frozen first-round inventory')
 
         coverage = record['coverage']
         require(coverage['mode'] in ('full', 'delta'), 'coverage mode')
@@ -418,7 +450,13 @@ def evaluate(record, *, expected_profile, expected_base, expected_head, changed_
                 incomplete('unresolved check: ' + check['id'], 'check:' + check['id'],
                            value, authority, check['evidence'])
 
-        self_findings, relaxed = set(), {basis: [] for basis in NON_BLOCKING_BASES}
+        criteria = object_list(record, 'requirements')
+        criterion_states = {criterion['id']: criterion['state'] for criterion in criteria}
+        if frozen_requirements is not None:
+            require({criterion['id']: criterion['text'] for criterion in criteria} == frozen_requirements,
+                    'requirement IDs or text differ from the frozen first-round inventory')
+        bases = NON_BLOCKING_BASES + ((OUT_OF_SCOPE,) if issue_bound else ())
+        self_findings, relaxed = set(), {basis: [] for basis in bases}
         unresolved_boundaries = []
         reasons = {'introduced_defect', 'unmet_requirement', 'contradicted_claim', 'introduced_gate_failure'}
         if profile != 'general':
@@ -456,18 +494,36 @@ def evaluate(record, *, expected_profile, expected_base, expected_head, changed_
                 require(profile == 'aura-peer', 'security_boundary applies only to the aura-peer profile')
                 boolean(finding['security_boundary'], 'security_boundary')
             non_blocking = 'non_blocking' in finding
+            relaxed_reasons = set()
             if non_blocking:
                 # Only the aura-peer pipeline relaxes branch 1; self mode stays strict.
                 require(current, 'schema 2 field in schema 1 record: non_blocking')
                 require(profile == 'aura-peer', 'non_blocking applies only to the aura-peer profile')
                 relief = finding['non_blocking']
-                require(isinstance(relief, dict) and set(relief) == NON_BLOCKING_KEYS, 'non_blocking')
+                require(isinstance(relief, dict) and isinstance(relief.get('basis'), str), 'non_blocking')
                 basis = relief['basis']
-                require(isinstance(basis, str) and basis in NON_BLOCKING_BASES, 'non_blocking basis')
+                require(basis in NON_BLOCKING_BASES + (OUT_OF_SCOPE,), 'non_blocking basis')
+                require(set(relief) == (OUT_OF_SCOPE_KEYS if basis == OUT_OF_SCOPE else NON_BLOCKING_KEYS),
+                        'non_blocking')
                 references(relief['evidence'], 'non_blocking evidence')
-                require(finding['severity'] == 'Minor', 'non_blocking applies only to a Minor finding')
-                require(finding['route'] == 'finding' and introduced_defect and not declared,
-                        'non_blocking relaxes only the introduced-defect branch of a finding')
+                if basis == OUT_OF_SCOPE:
+                    require(issue_bound, 'out_of_scope applies only under issue-bound scope')
+                    require(finding['severity'] in ('Critical', 'Minor'),
+                            'out_of_scope applies only to a Critical or Minor finding')
+                    require(finding['route'] == 'finding' and set(declared) <= OUT_OF_SCOPE_REASONS
+                            and (introduced_defect or bool(declared)),
+                            'out_of_scope relaxes only the introduced-defect branch or a claim beyond the criteria')
+                    # A note sits beside a criterion that holds; a failed one is branch 2.
+                    related = relief['requirements']
+                    require(isinstance(related, list) and related and all(text(item) for item in related)
+                            and len(set(related)) == len(related), 'out_of_scope requirements')
+                    require(all(criterion_states.get(item) == 'met' for item in related),
+                            'out_of_scope needs each related requirement to be a met requirement')
+                    relaxed_reasons = set(declared)
+                else:
+                    require(finding['severity'] == 'Minor', 'non_blocking applies only to a Minor finding')
+                    require(finding['route'] == 'finding' and introduced_defect and not declared,
+                            'non_blocking relaxes only the introduced-defect branch of a finding')
                 # A security or trust-boundary defect is never relaxed, so relief must deny one.
                 require(finding.get('security_boundary') is False,
                         'non_blocking needs security_boundary false; a security or trust-boundary '
@@ -496,7 +552,7 @@ def evaluate(record, *, expected_profile, expected_base, expected_head, changed_
                        True, finding['evidence'], key='boundary_gap')
                 unresolved_boundaries.append(finding['id'])
             is_blocker = active and ((introduced_defect and not non_blocking and not boundary_gap)
-                                     or bool(declared))
+                                     or bool(set(declared) - relaxed_reasons))
             require(not is_blocker or finding['route'] == 'finding', 'blocker hidden in routed observation')
             if is_blocker:
                 blockers.add('finding:' + finding['id'])
@@ -504,7 +560,6 @@ def evaluate(record, *, expected_profile, expected_base, expected_head, changed_
                 self_findings.add(finding['id'])
 
         author_recorded = set()
-        criteria = object_list(record, 'requirements')
         recorded_ids = {criterion['id'] for criterion in criteria}
         for criterion_id in sorted(expected_requirements.keys() - recorded_ids):
             incomplete('missing acceptance criterion: ' + criterion_id, 'requirement:' + criterion_id,
@@ -562,6 +617,10 @@ def evaluate(record, *, expected_profile, expected_base, expected_head, changed_
                   'subject': {key: subject[key] for key in ('base', 'head', 'patch_digest')}}
         if 'timing' in record:
             result['timing'] = record['timing']
+        if 'scope' in record:
+            result['scope'] = scope
+        if issue_bound:
+            result['requirements_frozen'] = frozen_requirements is not None
         result['skill'] = dict(skill or UNKNOWN_SKILL)
         result['skill_identity'] = (UNKNOWN if skill is None else 'verified'
                                     if expected_skill_version and expected_skill_fingerprint
@@ -622,6 +681,10 @@ def main():
     parser.add_argument('--delta-files')
     parser.add_argument('--require-check', action='append', default=[])
     parser.add_argument('--expected-requirements', help='JSON object mapping acceptance criterion IDs to text')
+    parser.add_argument('--expected-scope', choices=SCOPES,
+                        help='review scope from the trusted invocation; absent means full')
+    parser.add_argument('--frozen-requirements',
+                        help='issue-bound scope: the first completed round\'s expected-requirements.json')
     parser.add_argument('--policy-known', action='store_true')
     parser.add_argument('--expected-skill-version')
     parser.add_argument('--expected-skill-fingerprint')
@@ -649,6 +712,10 @@ def main():
         if args.expected_requirements is not None:
             expected_requirements = read_json(args.expected_requirements)
             require(expected_requirements is not None, 'expected acceptance criteria must map IDs to criterion text')
+        frozen_requirements = None
+        if args.frozen_requirements is not None:
+            frozen_requirements = read_json(args.frozen_requirements)
+            require(frozen_requirements is not None, 'frozen requirements must map IDs to criterion text')
         result = evaluate(read_json(args.record), expected_profile=args.expected_profile,
                           expected_base=args.expected_base,
                           expected_head=args.expected_head, changed_files=read_json(args.changed_files),
@@ -662,7 +729,8 @@ def main():
                           expected_model_family=args.expected_model_family,
                           expected_previous_skill_version=args.expected_previous_skill_version,
                           expected_previous_skill_fingerprint=args.expected_previous_skill_fingerprint,
-                          expected_previous_model_family=args.expected_previous_model_family)
+                          expected_previous_model_family=args.expected_previous_model_family,
+                          expected_scope=args.expected_scope, frozen_requirements=frozen_requirements)
         print(json.dumps(result, sort_keys=True))
         return 0 if result['verdict'] == 'APPROVE' else 1
     except (InvalidRecord, OSError, ValueError, RecursionError) as error:

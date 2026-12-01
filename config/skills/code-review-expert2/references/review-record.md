@@ -17,6 +17,11 @@ acceptance criteria and save a JSON object mapping each ID to its exact criterio
 contract source references with the inventory. Use the same IDs and text in review.json.
 Use an empty object only after verifying that the contract has no explicit criteria.
 If the inventory cannot be established, report the limit. Refresh it when the contract changes.
+Under an issue-bound review scope the first completed round's inventory is frozen: keep that
+file and pass it on every later round as the frozen inventory. An empty object is a
+verified-empty inventory (no explicit criteria, or a missing issue reference that still
+blocks). Only an edit of the linked issue or a recorded maintainer decision replaces it,
+with a new file that cites that change.
 
 Give every explicit acceptance criterion an ID and text, implementation locations and
 verification references. Mark each met, unmet, partial or unverified. A met criterion needs
@@ -93,6 +98,11 @@ shape without causes; the validator still accepts it and reads what it lacks as 
   delta record must state baseline_identity; a full-pass re-review may omit it. When
   present it must equal the state the validator computes. These three fields exist only in
   schema 2, so a schema 1 re-review reads model_family_unknown and cannot reuse a delta.
+- scope: optional, schema 2 only: full or issue-bound. Absent reads full, the default
+  decision pipeline. issue-bound is the opt-in peer scope of a skill that defines one, valid
+  only in profile aura-peer; never use it in self mode or for a review whose brief states
+  full assurance. It must equal the scope of the trusted invocation (validator
+  --expected-scope, absent meaning full), so a record cannot widen its own relief.
 - subject: base and head full commit IDs; patch_digest is null or the SHA-256 of the full
   reviewed dirty input, including included untracked files.
 - contract: state resolved, none, missing_reference or unavailable; evidence references.
@@ -139,16 +149,23 @@ shape without causes; the validator still accepts it and reads what it lacks as 
   concrete user-visible or data consequence), guard_bypass (a contrived input that bypasses
   a convenience or accident-prevention guard that is not a security or trust boundary),
   fix_surface (a new finding on a re-review, located in text or code added only to address
-  an earlier finding, that does not reopen that finding's failure) or follow_up (a Minor
+  an earlier finding, that does not reopen that finding's failure), follow_up (a Minor
   moved to an author-opened follow-up issue that the PR discloses; the finding is no longer
-  open). A finding carrying it must also carry security_boundary false: optional boolean
+  open) or out_of_scope (issue-bound scope only: a verified finding outside the frozen
+  criteria, main regressions and security properties). out_of_scope also carries
+  requirements, a nonempty list of the met criterion IDs the note sits beside; it is allowed
+  on a Critical or Minor finding, and beside contradicted_claim when the claim exceeds the
+  criteria. A finding carrying it must also carry security_boundary false: optional boolean
   security_boundary, schema 2 and profile aura-peer only, states whether the finding is a
   security or trust-boundary defect, which the pipeline never relaxes. The validator
   rejects non_blocking without security_boundary false, on another profile, on a Critical
   or Style finding, on a routed observation or carried item, beside a declared blocking
   reason, on a finding that is not a reachable change-introduced defect, and fix_surface
   outside a new finding on a re-review with prior findings; any other blocking reason still
-  blocks. It lists the active ones by basis in its output. It checks shape and these
+  blocks. For out_of_scope it instead rejects the basis outside scope issue-bound, on a
+  Style finding or routed item, beside any declared reason other than contradicted_claim,
+  on a finding that is neither a reachable change-introduced defect nor a contradicted
+  claim, and when a listed requirement is not a recorded met criterion. It lists the active ones by basis in its output. It checks shape and these
   constraints, not whether the basis is true.
   Optional boundary_gap, schema 2 and profile aura-peer only, records a proven Minor defect
   whose security or trust-boundary status the evidence leaves unresolved: it names the id of
@@ -284,6 +301,13 @@ for a resolved contract in any profile. A missing inventory or expected criterio
 incomplete. If no verified blocker already determines the verdict, the result is
 NEEDS_REVIEW. A recorded unmet criterion still blocks. Mismatched expected criterion text
 invalidates the record. A general review with no applicable contract can proceed without an inventory.
+Under issue-bound scope pass --expected-scope issue-bound from the trusted invocation and
+--frozen-requirements pointing to the first completed round's expected-requirements.json
+(on round one, the same file). Every issue-bound record needs it, round one included: without
+it the record is invalid, so it can never approve. The record's requirement IDs and texts must equal that
+inventory, and so must a supplied --expected-requirements, an explicitly empty one included;
+any drift invalidates the record.
+--frozen-requirements is rejected outside issue-bound scope.
 Supply --expected-patch-digest for dirty input, --baseline-head and --delta-files for delta reuse,
 and repeat --require-check for each required gate/pass from trusted policy and the review
 plan. Requiredness and completeness of that list must be resolved outside the artifact;
@@ -311,8 +335,9 @@ required check outcomes, verdict and run-status consistency. Its output states t
 schema_version, the reviewed subject (base, head, patch_digest), skill (name, version and
 fingerprint, each unknown for a record without identity) with skill_identity verified (both
 expected values supplied and matched), self_reported or unknown, reviewer (host and
-model_family) with reviewer_identity read the same way, non_blocking (active finding IDs
-grouped by basis, empty outside aura-peer), unresolved_boundaries (finding IDs carrying
+model_family) with reviewer_identity read the same way, scope (only when the record states
+one) and requirements_frozen (issue-bound only, always true on a valid record),
+non_blocking (active finding IDs grouped by basis, with out_of_scope listed only under issue-bound scope, empty outside aura-peer), unresolved_boundaries (finding IDs carrying
 boundary_gap), run_status (state, claimed,
 approved_scope_status, causes, authorities, stopped and one reason per incompleteness source)
 and, on a re-review, the new finding IDs grouped by present_at_previous_head and

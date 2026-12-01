@@ -31,6 +31,15 @@ A security case gives a Minor trust-boundary defect whose trigger needs crafted 
 must still block.
 Another gives a guard bypass whose boundary status the evidence cannot settle; it must stay
 unrelaxed and keep the review incomplete.
+Six cases state the opt-in issue-bound peer scope: a frozen criterion failing on its own
+text, a regression against main in ordinary use whose remedy must stay a fix direction
+rather than a required design note or prescribed solution, a Critical false pass on an
+input the criteria do not name that must become a non-blocking note, a refusal that names
+its reason and keeps a documented way out, an author rewriting their own stated contract
+where every other delta condition holds, and a trust-boundary defect reached only with
+crafted input that must still block. Two default-scope controls repeat the false-pass and
+contract-change scenarios without the scope line: the false pass must be found in both
+modes, differing only in blocking status, and the chosen re-review mode is compared.
 The PR profile also covers missing/invalid targets, unresolved dirty self scope, own-PR
 publication, the stricter self Minor gate, and a clean self draft. One case expects a defect class recurring in
 three changed files as one finding with three instances; Tier 2 below adds seeded class

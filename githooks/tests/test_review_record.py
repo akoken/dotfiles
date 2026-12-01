@@ -1236,9 +1236,6 @@ class AnchorShapeTests(unittest.TestCase):
             self.evaluate()
 
 
-if __name__ == '__main__':
-    unittest.main()
-
 
 def peer(*findings, **overrides):
     """A schema 2 aura-peer record carrying the given findings."""
@@ -1636,3 +1633,286 @@ class BoundaryGapTests(unittest.TestCase):
             with self.assertRaisesRegex(module.InvalidRecord, 'claimed run status inconsistent'):
                 self.evaluate(module, value)
         self.each_copy(check)
+
+
+FROZEN = dict(EXPECTED_REQUIREMENTS)
+
+
+def bound(*findings, **overrides):
+    """A schema 2 aura-peer record under the opt-in issue-bound scope."""
+    value = peer(*findings, scope='issue-bound')
+    value.update(overrides)
+    return value
+
+
+def outside(evidence=('criteria: R1 names only the first page offset',), requirements=('R1',)):
+    return {'basis': 'out_of_scope', 'evidence': list(evidence), 'requirements': list(requirements)}
+
+
+class IssueBoundScopeTests(unittest.TestCase):
+    """Issue-bound peer scope turns verified out-of-criteria findings into notes; default stays strict."""
+
+    def evaluate(self, module, value, **options):
+        params = {'expected_profile': value['profile'], 'expected_base': BASE, 'expected_head': HEAD,
+                  'changed_files': ['src/paging.py'], 'required_checks': ['tests'], 'policy_known': True,
+                  'expected_requirements': EXPECTED_REQUIREMENTS}
+        if value.get('scope') == 'issue-bound':
+            params.update(expected_scope='issue-bound', frozen_requirements=FROZEN)
+        params.update(options)
+        return module.evaluate(value, **params)
+
+    def each_copy(self, check):
+        for name, module in COPIES.items():
+            with self.subTest(copy=name):
+                check(module)
+
+    def test_out_of_scope_note_does_not_block_a_minor_or_critical(self):
+        def check(module):
+            for severity in ('Minor', 'Critical'):
+                with self.subTest(severity=severity):
+                    value = bound(finding(severity=severity, security_boundary=False, non_blocking=outside()))
+                    result = self.evaluate(module, value)
+                    self.assertEqual('APPROVE', result['verdict'])
+                    self.assertEqual([], result['blockers'])
+                    self.assertEqual(['F1'], result['non_blocking']['out_of_scope'])
+                    self.assertEqual('issue-bound', result['scope'])
+                    self.assertTrue(result['requirements_frozen'])
+        self.each_copy(check)
+
+    def test_out_of_scope_may_relax_a_claim_beyond_the_criteria(self):
+        def check(module):
+            value = bound(finding(defect=False, blocking_reasons=['contradicted_claim'],
+                                  security_boundary=False, non_blocking=outside()))
+            self.assertEqual('APPROVE', self.evaluate(module, value)['verdict'])
+            for reasons in (['unmet_requirement'], ['introduced_gate_failure'], ['missing_issue'],
+                            ['contradicted_claim', 'unmet_requirement']):
+                with self.subTest(reasons=reasons):
+                    value = bound(finding(blocking_reasons=reasons, security_boundary=False,
+                                          non_blocking=outside()))
+                    with self.assertRaisesRegex(module.InvalidRecord, 'out_of_scope'):
+                        self.evaluate(module, value)
+            value = bound(finding(defect=False, security_boundary=False, non_blocking=outside()))
+            with self.assertRaisesRegex(module.InvalidRecord, 'out_of_scope'):
+                self.evaluate(module, value)
+        self.each_copy(check)
+
+    def test_out_of_scope_is_rejected_without_issue_bound_scope(self):
+        def check(module):
+            for severity in ('Minor', 'Critical'):
+                with self.subTest(severity=severity):
+                    value = peer(finding(severity=severity, security_boundary=False, non_blocking=outside()))
+                    with self.assertRaisesRegex(module.InvalidRecord, 'issue-bound'):
+                        self.evaluate(module, value)
+                    value['scope'] = 'full'
+                    with self.assertRaisesRegex(module.InvalidRecord, 'issue-bound'):
+                        self.evaluate(module, value, expected_scope='full')
+        self.each_copy(check)
+
+    def test_out_of_scope_is_rejected_on_a_security_boundary(self):
+        def check(module):
+            for flag in (True, None):
+                with self.subTest(security_boundary=flag):
+                    changes = {} if flag is None else {'security_boundary': flag}
+                    value = bound(finding(severity='Critical', non_blocking=outside(), **changes))
+                    with self.assertRaisesRegex(module.InvalidRecord, 'security_boundary false'):
+                        self.evaluate(module, value)
+            value = bound(finding(severity='Critical', security_boundary=True), claimed_verdict='REQUEST_CHANGES')
+            self.assertEqual(['finding:F1'], self.evaluate(module, value)['blockers'])
+        self.each_copy(check)
+
+    def test_out_of_scope_needs_its_related_requirement_met(self):
+        def check(module):
+            for state in ('unmet', 'partial', 'unverified'):
+                with self.subTest(state=state):
+                    value = bound(finding(security_boundary=False, non_blocking=outside()))
+                    value['requirements'][0]['state'] = state
+                    if state == 'unverified':
+                        value['requirements'][0]['gap'] = 'G1'
+                        value['verification_gaps'].append({'id': 'G1', 'material': True, 'cause': 'pending',
+                                                           'evidence': ['CI run still pending']})
+                    with self.assertRaisesRegex(module.InvalidRecord, 'met requirement'):
+                        self.evaluate(module, value)
+            for requirements in ((), ('R9',), ('R1', 'R1'), ('',), (7,)):
+                with self.subTest(requirements=requirements):
+                    value = bound(finding(security_boundary=False, non_blocking=outside(requirements=requirements)))
+                    with self.assertRaisesRegex(module.InvalidRecord, 'requirement'):
+                        self.evaluate(module, value)
+            value = bound(finding(security_boundary=False, non_blocking=outside()))
+            value['findings'][0]['non_blocking'].pop('requirements')
+            with self.assertRaisesRegex(module.InvalidRecord, 'non_blocking'):
+                self.evaluate(module, value)
+        self.each_copy(check)
+
+    def test_requirement_id_drift_from_the_frozen_inventory_is_rejected(self):
+        extra = {'id': 'R2', 'text': 'Empty input returns an empty page', 'state': 'met',
+                 'implementation': ['src/paging.py:3'], 'verification': ['run:tests:exit-0']}
+
+        def check(module):
+            drifted = {**EXPECTED_REQUIREMENTS, 'R2': extra['text']}
+            value = bound(finding(security_boundary=False, non_blocking=outside()))
+            value['requirements'].append(extra)
+            with self.assertRaisesRegex(module.InvalidRecord, 'frozen first-round inventory'):
+                self.evaluate(module, value, expected_requirements=drifted)
+            with self.assertRaisesRegex(module.InvalidRecord, 'frozen first-round inventory'):
+                self.evaluate(module, value, expected_requirements=drifted, frozen_requirements=FROZEN)
+            value['requirements'] = [{**value['requirements'][0], 'id': 'R1b'}]
+            with self.assertRaisesRegex(module.InvalidRecord, 'frozen first-round inventory'):
+                self.evaluate(module, value, expected_requirements={'R1b': EXPECTED_REQUIREMENTS['R1']})
+            changed_text = {'R1': 'First page starts at offset one'}
+            value = bound()
+            value['requirements'][0]['text'] = changed_text['R1']
+            with self.assertRaisesRegex(module.InvalidRecord, 'frozen first-round inventory'):
+                self.evaluate(module, value, expected_requirements=changed_text)
+            self.assertEqual('APPROVE', self.evaluate(module, value, expected_requirements=changed_text,
+                                                      frozen_requirements=changed_text)['verdict'])
+        self.each_copy(check)
+
+    def test_issue_bound_scope_needs_the_frozen_inventory_on_every_round(self):
+        def check(module):
+            first_round = bound()
+            rereview = bound()
+            rereview['rereview'] = {'previous_head': PRIOR, 'prior_finding_ids': []}
+            cases = (bound(finding(security_boundary=False, non_blocking=outside())), first_round, rereview,
+                     bound(finding(), claimed_verdict='REQUEST_CHANGES'))
+            for value in cases:
+                with self.subTest(record=value):
+                    with self.assertRaisesRegex(module.InvalidRecord, 'frozen first-round inventory'):
+                        self.evaluate(module, value, frozen_requirements=None)
+            # Healthy control: round one supplies its own inventory as the frozen one.
+            result = self.evaluate(module, bound(), frozen_requirements=dict(EXPECTED_REQUIREMENTS))
+            self.assertEqual('APPROVE', result['verdict'])
+            self.assertTrue(result['requirements_frozen'])
+            result = self.evaluate(module, rereview)
+            self.assertEqual('APPROVE', result['verdict'])
+            for frozen in ({'R1': ''}, ['R1'], {'': 'x'}):
+                with self.subTest(frozen=frozen):
+                    with self.assertRaisesRegex(module.InvalidRecord, 'frozen'):
+                        self.evaluate(module, bound(), frozen_requirements=frozen)
+        self.each_copy(check)
+
+    def test_explicit_empty_current_inventory_cannot_skip_the_frozen_match(self):
+        def check(module):
+            value = bound()
+            with self.assertRaisesRegex(module.InvalidRecord, 'differ from the frozen first-round inventory'):
+                self.evaluate(module, value, expected_requirements={})
+            self.assertEqual('APPROVE', self.evaluate(module, value)['verdict'])
+        self.each_copy(check)
+
+    def test_record_side_criterion_drift_is_rejected_with_fixed_trusted_files(self):
+        extra = {'id': 'R2', 'text': 'Empty input returns an empty page', 'state': 'met',
+                 'implementation': ['src/paging.py:3'], 'verification': ['run:tests:exit-0']}
+
+        def check(module):
+            value = bound()
+            value['requirements'].append(extra)
+            with self.assertRaisesRegex(module.InvalidRecord,
+                                        'requirement IDs or text differ from the frozen first-round inventory'):
+                self.evaluate(module, value, expected_requirements=dict(EXPECTED_REQUIREMENTS),
+                              frozen_requirements=dict(FROZEN))
+        self.each_copy(check)
+
+    def test_verified_empty_inventory_keeps_the_missing_issue_blocker(self):
+        def check(module):
+            missing = bound(requirements=[], claimed_verdict='REQUEST_CHANGES',
+                            contract={'state': 'missing_reference', 'evidence': ['PR body names no issue']})
+            result = self.evaluate(module, missing, expected_requirements={}, frozen_requirements={})
+            self.assertEqual('REQUEST_CHANGES', result['verdict'])
+            self.assertEqual(['missing-issue-reference'], result['blockers'])
+            no_criteria = bound(requirements=[])
+            result = self.evaluate(module, no_criteria, expected_requirements={}, frozen_requirements={})
+            self.assertEqual('APPROVE', result['verdict'])
+            with self.assertRaisesRegex(module.InvalidRecord, 'frozen first-round inventory'):
+                self.evaluate(module, no_criteria, expected_requirements={}, frozen_requirements=None)
+            with self.assertRaisesRegex(module.InvalidRecord, 'frozen first-round inventory'):
+                self.evaluate(module, no_criteria, expected_requirements={}, frozen_requirements=dict(FROZEN))
+        self.each_copy(check)
+
+    def test_scope_is_bound_to_the_trusted_invocation(self):
+        def check(module):
+            value = bound(finding(security_boundary=False, non_blocking=outside()))
+            for expected in (None, 'full'):
+                with self.subTest(expected=expected):
+                    with self.assertRaisesRegex(module.InvalidRecord, 'scope differs'):
+                        self.evaluate(module, value, expected_scope=expected)
+            with self.assertRaisesRegex(module.InvalidRecord, 'scope differs'):
+                self.evaluate(module, peer(), expected_scope='issue-bound')
+            for scope in ('issue_bound', 'narrow', None, 1):
+                with self.subTest(scope=scope):
+                    with self.assertRaisesRegex(module.InvalidRecord, 'scope'):
+                        self.evaluate(module, peer(scope=scope), expected_scope='issue-bound')
+            for expected in ('narrow', 1):
+                with self.subTest(expected_scope=expected):
+                    with self.assertRaisesRegex(module.InvalidRecord, 'expected scope'):
+                        self.evaluate(module, peer(), expected_scope=expected)
+        self.each_copy(check)
+
+    def test_issue_bound_scope_is_peer_schema2_only(self):
+        def check(module):
+            for profile in ('general', 'aura-self'):
+                with self.subTest(profile=profile):
+                    value = bound(profile=profile)
+                    with self.assertRaisesRegex(module.InvalidRecord, 'aura-peer'):
+                        self.evaluate(module, value)
+            value = record()
+            value.update(profile='aura-peer', scope='issue-bound')
+            with self.assertRaisesRegex(module.InvalidRecord, 'schema 2 field in schema 1 record'):
+                self.evaluate(module, value, expected_scope='issue-bound', frozen_requirements=FROZEN)
+            with self.assertRaisesRegex(module.InvalidRecord, 'issue-bound'):
+                self.evaluate(module, peer(), frozen_requirements=FROZEN)
+        self.each_copy(check)
+
+    def test_default_scope_records_are_unchanged(self):
+        def check(module):
+            result = self.evaluate(module, peer(finding(security_boundary=False, non_blocking=relief())))
+            self.assertEqual('APPROVE', result['verdict'])
+            self.assertEqual({'immaterial': ['F1'], 'guard_bypass': [], 'fix_surface': [], 'follow_up': []},
+                             result['non_blocking'])
+            self.assertNotIn('scope', result)
+            self.assertNotIn('requirements_frozen', result)
+            critical = peer(finding(severity='Critical'), claimed_verdict='REQUEST_CHANGES')
+            self.assertEqual(['finding:F1'], self.evaluate(module, critical)['blockers'])
+            explicit = self.evaluate(module, peer(scope='full'), expected_scope='full')
+            self.assertEqual('full', explicit['scope'])
+            with self.assertRaisesRegex(module.InvalidRecord, 'only to a Minor finding'):
+                self.evaluate(module, peer(finding(severity='Critical', security_boundary=False,
+                                                   non_blocking=relief())))
+            under_bound = bound(finding(severity='Critical', security_boundary=False, non_blocking=relief()))
+            with self.assertRaisesRegex(module.InvalidRecord, 'only to a Minor finding'):
+                self.evaluate(module, under_bound)
+            blocker = bound(finding(severity='Critical'), claimed_verdict='REQUEST_CHANGES')
+            self.assertEqual(['finding:F1'], self.evaluate(module, blocker)['blockers'])
+        self.each_copy(check)
+
+    def test_cli_binds_scope_and_frozen_inventory(self):
+        for script in (SCRIPT, PEER_SCRIPT):
+            with self.subTest(script=script.parent.parent.name), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                artifact, changed = root / 'review.json', root / 'changed.json'
+                requirements, frozen = root / 'expected-requirements.json', root / 'frozen-requirements.json'
+                artifact.write_text(json.dumps(bound(finding(severity='Critical', security_boundary=False,
+                                                             non_blocking=outside()))))
+                changed.write_text(json.dumps(['src/paging.py']))
+                requirements.write_text(json.dumps(EXPECTED_REQUIREMENTS))
+                frozen.write_text(json.dumps(FROZEN))
+                base = [sys.executable, str(script), str(artifact), '--expected-profile', 'aura-peer',
+                        '--expected-base', BASE, '--expected-head', HEAD, '--changed-files', str(changed),
+                        '--require-check', 'tests', '--policy-known', '--expected-requirements', str(requirements)]
+                bound_args = base + ['--expected-scope', 'issue-bound', '--frozen-requirements', str(frozen)]
+                result = subprocess.run(bound_args, capture_output=True, text=True)
+                self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+                output = json.loads(result.stdout)
+                self.assertEqual(['F1'], output['non_blocking']['out_of_scope'])
+                self.assertEqual(('issue-bound', True), (output['scope'], output['requirements_frozen']))
+                empty = root / 'empty-requirements.json'
+                empty.write_text('{}')
+                empty_current = [str(empty) if item == str(requirements) else item for item in bound_args]
+                result = subprocess.run(empty_current, capture_output=True, text=True)
+                self.assertEqual(2, result.returncode, result.stdout + result.stderr)
+                for args in (base, base + ['--expected-scope', 'issue-bound']):
+                    result = subprocess.run(args, capture_output=True, text=True)
+                    self.assertEqual(2, result.returncode, result.stdout + result.stderr)
+                    self.assertFalse(json.loads(result.stdout)['valid'])
+
+
+if __name__ == '__main__':
+    unittest.main()
