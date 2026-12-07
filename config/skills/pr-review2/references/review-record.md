@@ -104,7 +104,9 @@ it lacks as unknown (see run status below). The record contains:
   decision pipeline. issue-bound is the opt-in peer scope of a skill that defines one, valid
   only in profile aura-peer; never use it in self mode or for a review whose brief states
   full assurance. It must equal the scope of the trusted invocation (validator
-  --expected-scope, absent meaning full), so a record cannot widen its own relief.
+  --expected-scope, absent meaning full), so a record cannot widen its own relief. It
+  changes which verified findings block, not what is reviewed: on its own it is not a
+  scope_limit and adds no incompleteness source.
 - subject: base and head full commit IDs; patch_digest is null or the SHA-256 of the full
   reviewed dirty input, including included untracked files.
 - contract: state resolved, none, missing_reference or unavailable; evidence references.
@@ -253,8 +255,10 @@ or claims a run status other than the computed one, is invalid. Causes:
 - missing_specialist: a required specialist pass or agent was not available.
 - pending: the evidence exists but is not available yet, such as a running CI check or a
   human gate still waiting.
-- scope_limit: an approved scope narrower than the full PR excluded it. authority names the
-  approval (the brief line, issue comment or user/maintainer decision) and is required.
+- scope_limit: an approved scope narrower than the full PR excluded it, leaving a changed
+  file, review dimension or required check unreviewed. authority names the approval (the
+  brief line, issue comment or user/maintainer decision) and is required. A record scope of
+  issue-bound alone is never this cause.
 - other: a known cause outside these classes; the evidence names it.
 - unknown: the cause is not evidenced. Never pick a specific class without evidence.
 

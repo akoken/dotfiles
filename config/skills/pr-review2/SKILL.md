@@ -2,7 +2,7 @@
 name: pr-review2
 description: "Review AURA pull requests for merge readiness, or run pre-PR self-review, with verified findings, safe isolated checkouts, bounded re-review, and explicit incomplete status. Use for AURA PR numbers or self mode; use code-review-expert2 for general repository reviews."
 metadata:
-  version: "2.15.0"
+  version: "2.15.1"
   derived-from: "pr-review 1.10.0"
   tags: [pr-review, merge-readiness, quality-gate, github, aura]
 ---
@@ -56,7 +56,11 @@ Reviewed-at-HEAD marker to establish a historical baseline. Follow the protocol 
 first-pass attribution, latest reviewed revision, unavailable history, and round counting.
 
 CI evidence must match the reviewed head. Pending, unavailable, skipped-required, or
-unattributed failing checks remain unresolved. Verify which checks are required from
+unattributed failing checks remain unresolved. So does a required check that fails at head
+when the failure is attributed to the merge-base: branch 6 does not match, so it is not a
+blocker, but the gate is still not passed and keeps the review incomplete (NEEDS_REVIEW)
+unless a verified blocker decides the verdict. Record its cause under the review record,
+for example other with the merge-base run as evidence. Verify which checks are required from
 repository policy/rules or user instructions; do not infer requirements solely from a
 green list of completed checks or a fixed number. State when requiredness cannot be read.
 Reread the head and relevant gate states before reporting or publishing.
@@ -226,12 +230,35 @@ contract as the condition for closing a finding unless the linked issue asks for
 Self mode applies none of rules 1-5: it is deliberately stricter, see the verdict table and
 [self mode](references/self-mode.md).
 
+### Re-review rounds
+
+Re-review follows the protocol: first round full; from round two, qualified Low/Medium-risk
+delta plus affected callers and old blockers. High risk, invalidated evidence, or a baseline
+from a different or unknown reviewer model family requires full review. Three rounds with
+unresolved blockers/churn require human reassessment with an approach reassessment under
+the protocol, never automatic approval. In peer mode only, from round three that
+reassessment also states for each remaining blocker whether it meets the bar. Only a
+branch-1 Minor outside the security exemption is tested against materiality rule 1; a
+Critical blocker, a security or trust-boundary defect and every branch 2-6 blocker meet the
+bar by definition. The reassessment recommends converging (approve with the remaining
+findings as suggestions) only when every remaining blocker is such a Minor that fails the
+bar, for example one that a report under an earlier skill version or another reviewer
+marked blocking. The recommendation is addressed to the human reassessment; the verdict
+line still follows the computed blockers. Self mode applies no materiality test and never
+recommends converging: every remaining in-scope Critical/Minor still blocks opening the PR.
+
 ### Issue-bound scope (peer mode, opt-in)
 
 Applies only when the invocation or brief states `Review scope: issue-bound`. It is never
 the default: without that line every rule above applies unchanged. It never applies in self
 mode or to a review whose brief states full assurance. The security exemption, the
 severity table and self mode stay unchanged.
+
+Issue-bound scope changes only which verified findings block. Every changed file and review
+dimension is still reviewed, so issue-bound scope alone is not a scope_limit: it adds no
+verification gap, and a run that covered the whole PR stays complete. Cause scope_limit
+applies only when an authorized scope decision actually leaves a changed file, review
+dimension or required check unreviewed (see Verdict and completeness).
 
 The scope is the linked issue's explicit acceptance criteria as recorded in the first
 completed review's expected-requirements inventory, plus regressions against the
@@ -254,6 +281,12 @@ the claim; it blocks only when the claim restates a criterion or a security prop
 note names the met criterion it sits beside; a finding on a criterion that is not met is
 that criterion's branch-2 failure, not a note.
 
+A verified-empty inventory (no explicit criteria, or a missing issue reference) has no met
+criterion, so no note can be filed and the validator refuses one. Judge every verified
+finding through the default pipeline and the materiality rules, as in full scope; the record
+still states scope issue-bound because it must equal the invocation. Say in the report that
+the empty inventory left no out_of_scope relief.
+
 The criteria change only through an edit of the linked issue or a recorded maintainer
 decision. The author's PR body, a design note and the reviewer never change them, and an
 author's change of their own stated contract does not by itself trigger a full review
@@ -264,14 +297,6 @@ The review record states scope issue-bound and marks each note under the review 
 out_of_scope rule. Keep the first round's expected-requirements.json as the frozen inventory
 and pass it on every round, round one included, with the trusted scope: the validator
 refuses an issue-bound record without it and rejects one whose criteria drifted from it.
-
-Re-review follows the protocol: first round full; from round two, qualified Low/Medium-risk
-delta plus affected callers and old blockers. High risk, invalidated evidence, or a baseline
-from a different or unknown reviewer model family requires full review. Three rounds with
-unresolved blockers/churn require human reassessment with an approach reassessment under
-the protocol, never automatic approval. From round three that reassessment also tests each
-remaining blocker against the materiality rules and states whether it meets the bar; when
-none does, it recommends converging: approve with the remaining findings as suggestions.
 
 ## 4. Verdict and completeness
 
@@ -290,6 +315,11 @@ Apply the following order; completeness follows the protocol:
 | No disqualifying finding, review incomplete or required gate unresolved | Review incomplete / NEEDS_REVIEW | Review incomplete / NEEDS_REVIEW |
 | No disqualifying finding, complete coverage and resolved required gates | Ready to merge | Ready to open a PR |
 
+The review record's validator names the same verdicts: REQUEST_CHANGES is Not ready to
+merge (self: Not ready to open a PR), NEEDS_REVIEW is Review incomplete, and APPROVE is
+Ready to merge (self: Ready to open a PR). These are record values, not GitHub review
+states; publication sets a GitHub state only under its own rule.
+
 Peer non-blocking Critical/Minor findings do not independently change the merge verdict;
 that includes should-fixes relaxed by the materiality rules. Self is deliberately stricter:
 materiality rules 1-5 do not apply, so every admitted in-scope Critical/Minor, a contrived
@@ -301,9 +331,11 @@ Report incomplete coverage even when a proven blocker already justifies a negati
 Run status is a separate axis: complete only when the run delivered full-PR assurance.
 The validator computes it from review.json, never from a claim of completion; a complete
 run can still be Not ready to merge. Every open gap carries a cause class and evidence
-under the review record. A scope narrower than the PR approved by the brief, issue or a
-user/maintainer decision leaves the run incomplete with cause scope_limit and that
-authority; approved_scope_status then says whether the approved task itself was done.
+under the review record. An authorized scope decision (the brief, issue or a
+user/maintainer decision) that actually leaves a changed file, review dimension or required
+check unreviewed makes the run incomplete with cause scope_limit and that authority;
+approved_scope_status then says whether the approved task itself was done. Issue-bound
+scope alone is not such a decision: it changes which findings block, not what is reviewed.
 A review verdict is not permission to merge or a substitute for required human approval.
 
 ## 5. Evidence record and reviewable report
@@ -355,7 +387,8 @@ remains, say so first in one plain sentence, for example "Nothing to fix: 0 new 
   and unresolved limits. Do not invent project infrastructure or approval counts.
 - Under issue-bound scope only: the review scope, the frozen inventory's source and round,
   and the out_of_scope notes under the Should-fix heading with the met criterion each sits
-  beside. Other reports carry no scope line.
+  beside, or that a verified-empty inventory left no out_of_scope relief. Other reports
+  carry no scope line.
 - Review round/mode; first-pass published baseline and latest reviewed SHA/round or explicitly
   unavailable; local self baselines are never labeled published. On re-review, the baseline
   identity state from the validator output with the previous skill and reviewer identity;
@@ -375,8 +408,9 @@ remains, say so first in one plain sentence, for example "Nothing to fix: 0 new 
   legacy left, debt introduced/closed, and net assessment when relevant.
 - Approach reassessment from round three with open blockers: recurring defect classes with
   finding IDs, whether recent fixes patch symptoms of one design choice, at least one
-  alternative approach with its trade-off, and for each remaining blocker whether it meets
-  the materiality bar, with a recommendation to converge when none does.
+  alternative approach with its trade-off; in peer mode only, for each remaining blocker
+  whether it meets the bar (Critical, security and branch 2-6 blockers always do), with a
+  recommendation to converge only when none does. A self report never recommends converging.
 
 A clean review names the changed implementation and test/other behavior inspected. An
 inspection row is not a finding and does not increase counts. For incomplete reviews state
