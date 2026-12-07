@@ -20,7 +20,9 @@ executed. Two checks run:
    changed file for origin change, in any file for origin base or unknown.
    The only exception is a path-only anchor on a file with no line to quote
    at head (absent, not a regular file, not UTF-8, or blank), a changed file
-   for origin change; it is listed under file_level. String and path-only
+   for origin change. An absent path counts only when the trusted changed-file
+   list names it, which evidences its deletion; a path that never existed is
+   a mismatch. It is listed under file_level. String and path-only
    anchors prove no location otherwise. A closed finding may refer
    to a file that has since left the diff, so it is exempt from this check.
 
@@ -220,10 +222,9 @@ def check(record, *, expected_head, changed_files, repo):
             # the exception is listed so the report can disclose it.
             exceptions = []
             for index, anchor in enumerate(finding['anchors']):
-                if isinstance(anchor, dict) and 'quote' not in anchor and (anchor['path'] in changed
-                                                                           or not in_diff):
+                if isinstance(anchor, dict) and 'quote' not in anchor:
                     reason = unquotable(tree, anchor['path'])
-                    if reason:
+                    if reason and (anchor['path'] in changed or (not in_diff and reason != ABSENT)):
                         exceptions.append({'finding': finding['id'], 'anchor': index,
                                            'path': anchor['path'], 'reason': reason})
             if exceptions:

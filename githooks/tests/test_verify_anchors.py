@@ -325,6 +325,32 @@ class VerifyAnchorsTests(unittest.TestCase):
                 self.assertEqual([{'finding': 'F1', 'anchor': 0, 'path': 'src/binary.dat',
                                    'reason': 'file is not UTF-8 text at head'}], result['file_level'])
 
+    def test_absent_path_counts_as_deleted_only_when_the_diff_lists_it(self):
+        for origin in ('base', 'unknown', 'change'):
+            with self.subTest(origin=origin), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                artifact, changed = root / 'review.json', root / 'changed.json'
+                changed.write_text(json.dumps(CHANGED))
+                args = [sys.executable, str(SCRIPT), str(artifact), '--expected-head', self.head,
+                        '--changed-files', str(changed), '--repo', str(self.repo)]
+                artifact.write_text(json.dumps(self.record(finding(origin=origin,
+                                                                   anchors=[{'path': 'src/removed.py'}]))))
+                result = subprocess.run(args, capture_output=True, text=True)
+                self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+                self.assertEqual([{'finding': 'F1', 'anchor': 0, 'path': 'src/removed.py',
+                                   'reason': 'path absent at head'}], json.loads(result.stdout)['file_level'])
+                artifact.write_text(json.dumps(self.record(finding(origin=origin,
+                                                                   anchors=[{'path': 'src/remvoed.py'}]))))
+                result = subprocess.run(args, capture_output=True, text=True)
+                self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+                output = json.loads(result.stdout)
+                self.assertEqual(([], False), (output['file_level'], output['verified']))
+                changed.write_text(json.dumps(['src/paging.py']))
+                artifact.write_text(json.dumps(self.record(finding(origin=origin,
+                                                                   anchors=[{'path': 'src/removed.py'}]))))
+                result = subprocess.run(args, capture_output=True, text=True)
+                self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+
     def test_non_change_exemptions_match_change_findings(self):
         unlocated = ['static:src/other.py:2']
         for origin in ('base', 'unknown'):

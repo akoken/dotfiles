@@ -398,8 +398,10 @@ content from the head commit through git, never from the working tree, and check
    admitted through the contract or the PR body (blocking reasons unmet_requirement,
    contradicted_claim or missing_issue). String and path-only anchors prove no location.
    The one exception is a path-only anchor on a file with no line to quote at head
-   (deleted, not a regular file, not UTF-8, or blank), a changed file for origin change;
-   the output lists it under file_level and the report must disclose it. Closed
+   (deleted, not a regular file, not UTF-8, or blank), a changed file for origin change.
+   A path absent at head counts as deleted only when the trusted changed-file list names
+   it; a path that never existed is a mismatch. The output lists the exception under
+   file_level and the report must disclose it. Closed
    findings are exempt: a fix that restores a file to its base state removes it from the
    diff, and their quotes stay checked at their own commit under check 1.
 
