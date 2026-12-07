@@ -4,16 +4,16 @@
 
 - Upstream repository: https://github.com/EgorBo/BlazingFastDotnet
 - Author: EgorBo (https://github.com/EgorBo)
-- Pinned commit: `9098c9afd643de42ed1db5ab5434e21702dd4db6`
-- File: https://github.com/EgorBo/BlazingFastDotnet/blob/9098c9afd643de42ed1db5ab5434e21702dd4db6/SKILL.md
+- Pinned commit: `f16d260a3effee508f11ac5e9449cfa4619ef592`
+- File: https://github.com/EgorBo/BlazingFastDotnet/blob/f16d260a3effee508f11ac5e9449cfa4619ef592/SKILL.md
 - Vendored on: 2026-10-23
-- Updated on: 2026-10-25
+- Updated on: 2026-12-07
 
 ## License
 
 Upstream is MIT-licensed as of commit `03080b2` (Copyright (c) 2026 EgorBo). The
 upstream license text is at
-https://github.com/EgorBo/BlazingFastDotnet/blob/9098c9afd643de42ed1db5ab5434e21702dd4db6/LICENSE
+https://github.com/EgorBo/BlazingFastDotnet/blob/f16d260a3effee508f11ac5e9449cfa4619ef592/LICENSE
 and is included verbatim as `LICENSE` in this directory, as the MIT License requires
 the copyright and permission notice to accompany copies.
 
