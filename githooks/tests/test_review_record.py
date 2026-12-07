@@ -2211,5 +2211,82 @@ class RequiredCheckIdentityTests(HardeningCase):
                 self.assertEqual(0, result.returncode, result.stdout + result.stderr)
 
 
+class DocumentedBehaviorTests(HardeningCase):
+    """Pin validator behavior that the skill text describes, without changing policy."""
+
+    def issue_bound(self, module, value, **options):
+        params = {'expected_scope': 'issue-bound', 'frozen_requirements': FROZEN}
+        params.update(options)
+        return self.evaluate(module, value, **params)
+
+    def test_issue_bound_scope_alone_keeps_the_run_complete(self):
+        def check(module):
+            for value in (bound(), bound(finding(severity='Critical', security_boundary=False,
+                                                 non_blocking=outside()))):
+                with self.subTest(findings=len(value['findings'])):
+                    result = self.issue_bound(module, value)
+                    status = result['run_status']
+                    self.assertEqual('APPROVE', result['verdict'])
+                    self.assertEqual(('complete', 'complete'), (status['state'], status['approved_scope_status']))
+                    self.assertEqual(([], [], []), (status['causes'], status['reasons'], status['authorities']))
+            with self.assertRaisesRegex(module.InvalidRecord, 'claimed run status inconsistent'):
+                self.issue_bound(module, bound(claimed_run_status='incomplete'))
+            limited = scoped(bound(), 'brief: review src/paging.py only')
+            result = self.issue_bound(module, limited, changed_files=TWO_FILES)
+            status = result['run_status']
+            self.assertEqual('NEEDS_REVIEW', result['verdict'])
+            self.assertEqual(('incomplete', 'complete'), (status['state'], status['approved_scope_status']))
+            self.assertEqual(['scope_limit'], status['causes'])
+        self.each_copy(check)
+
+    def test_issue_bound_empty_inventory_files_no_note_and_keeps_the_default_pipeline(self):
+        def empty(*findings, **overrides):
+            return bound(*findings, requirements=[], **overrides)
+
+        def check(module):
+            options = {'expected_requirements': {}, 'frozen_requirements': {}}
+            for requirements in ((), ('R1',)):
+                with self.subTest(requirements=requirements):
+                    note = empty(finding(severity='Critical', security_boundary=False,
+                                         non_blocking=outside(requirements=requirements)))
+                    with self.assertRaisesRegex(module.InvalidRecord, 'out_of_scope'):
+                        self.issue_bound(module, note, **options)
+            critical = empty(finding(severity='Critical'), claimed_verdict='REQUEST_CHANGES')
+            result = self.issue_bound(module, critical, **options)
+            self.assertEqual(['finding:F1'], result['blockers'])
+            self.assertEqual('complete', result['run_status']['state'])
+            minor = empty(finding(security_boundary=False, non_blocking=relief()))
+            result = self.issue_bound(module, minor, **options)
+            self.assertEqual('APPROVE', result['verdict'])
+            self.assertEqual(['F1'], result['non_blocking']['immaterial'])
+            self.assertEqual([], result['non_blocking']['out_of_scope'])
+        self.each_copy(check)
+
+    def test_base_attributed_required_failure_is_an_open_gate_not_a_blocker(self):
+        def check(module):
+            for profile in ('general', 'aura-peer'):
+                with self.subTest(profile=profile):
+                    value = current(profile=profile, claimed_verdict='NEEDS_REVIEW', claimed_run_status='incomplete')
+                    value['checks'][0].update(status='failed', attribution='pre_existing', cause='other',
+                                              evidence=['run:tests:exit-1', 'merge-base run:tests:exit-1'])
+                    result = self.evaluate(module, value)
+                    self.assertEqual('NEEDS_REVIEW', result['verdict'])
+                    self.assertEqual([], result['blockers'])
+                    self.assertEqual(['unresolved check: tests'], result['incomplete_reasons'])
+                    self.assertEqual(['other'], result['run_status']['causes'])
+                    for claimed in ('APPROVE', 'REQUEST_CHANGES'):
+                        with self.subTest(claimed=claimed):
+                            with self.assertRaisesRegex(module.InvalidRecord, 'claimed verdict inconsistent'):
+                                self.evaluate(module, dict(value, claimed_verdict=claimed))
+                    with self.assertRaisesRegex(module.InvalidRecord, 'claimed run status inconsistent'):
+                        self.evaluate(module, dict(value, claimed_run_status='complete'))
+                    introduced = copy.deepcopy(value)
+                    introduced['checks'][0]['attribution'] = 'introduced'
+                    del introduced['checks'][0]['cause']
+                    introduced.update(claimed_verdict='REQUEST_CHANGES', claimed_run_status='complete')
+                    self.assertEqual(['check:tests'], self.evaluate(module, introduced)['blockers'])
+        self.each_copy(check)
+
+
 if __name__ == '__main__':
     unittest.main()
