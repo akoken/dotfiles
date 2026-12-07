@@ -207,10 +207,12 @@ class ReviewRecordTests(unittest.TestCase):
         value['profile'] = 'aura-peer'
         value['findings'] = [finding(defect=False)]
         self.assertEqual('APPROVE', self.evaluate(
-            value, expected_profile='aura-peer', expected_requirements=EXPECTED_REQUIREMENTS)['verdict'])
+            value, expected_profile='aura-peer', expected_requirements=EXPECTED_REQUIREMENTS,
+            min_schema=1)['verdict'])
         value['profile'] = 'aura-self'
         value['claimed_verdict'] = 'REQUEST_CHANGES'
-        result = self.evaluate(value, expected_profile='aura-self', expected_requirements=EXPECTED_REQUIREMENTS)
+        result = self.evaluate(value, expected_profile='aura-self', expected_requirements=EXPECTED_REQUIREMENTS,
+                               min_schema=1)
         self.assertEqual([], result['blockers'])
         self.assertEqual(['F1'], result['self_disqualifying'])
 
@@ -239,7 +241,7 @@ class ReviewRecordTests(unittest.TestCase):
                 value['profile'] = profile
                 value['contract'] = {'state': 'missing_reference', 'evidence': ['PR body has no issue']}
                 value['claimed_verdict'] = verdict
-                self.assertEqual(verdict, self.evaluate(value, expected_profile=profile)['verdict'])
+                self.assertEqual(verdict, self.evaluate(value, expected_profile=profile, min_schema=1)['verdict'])
 
     def test_delta_cannot_hide_current_changes_as_prior_coverage(self):
         value = delta_record()
@@ -1284,7 +1286,7 @@ class NonBlockingTests(unittest.TestCase):
         value['profile'] = 'aura-peer'
         value['findings'] = [finding(security_boundary=False, non_blocking=relief())]
         with self.assertRaisesRegex(MODULE.InvalidRecord, 'schema 2 field in schema 1 record'):
-            self.evaluate(value)
+            self.evaluate(value, min_schema=1)
 
     def test_relief_cannot_cover_critical_routed_or_other_branches(self):
         cases = [
@@ -1342,7 +1344,7 @@ class NonBlockingTests(unittest.TestCase):
         value['findings'] = [finding(security_boundary=False)]
         value['claimed_verdict'] = 'REQUEST_CHANGES'
         with self.assertRaisesRegex(MODULE.InvalidRecord, 'schema 2 field in schema 1 record'):
-            self.evaluate(value)
+            self.evaluate(value, min_schema=1)
 
     def test_pre_existing_residual_uses_base_origin_without_relief(self):
         value = peer(finding(origin='base'))
@@ -1482,7 +1484,7 @@ class AcceptanceInventoryTests(unittest.TestCase):
                     value.update(profile=profile, requirements=[])
                     options = {'expected_profile': profile, 'expected_base': BASE, 'expected_head': HEAD,
                                'changed_files': ['src/paging.py'], 'required_checks': ['tests'],
-                               'policy_known': True}
+                               'policy_known': True, 'min_schema': 1}
                     with self.assertRaises(module.InvalidRecord):
                         module.evaluate(value, **options)
                     self.assertEqual('APPROVE', module.evaluate(
@@ -1620,7 +1622,7 @@ class BoundaryGapTests(unittest.TestCase):
             value['verification_gaps'] = [{'id': 'G1', 'material': True, 'evidence': ['open']}]
             value['claimed_verdict'] = 'NEEDS_REVIEW'
             with self.assertRaisesRegex(module.InvalidRecord, 'schema 2 field in schema 1 record'):
-                self.evaluate(module, value)
+                self.evaluate(module, value, min_schema=1)
         self.each_copy(check)
 
     def test_unresolved_boundary_cannot_claim_approval_or_completion(self):
@@ -1856,7 +1858,8 @@ class IssueBoundScopeTests(unittest.TestCase):
             value = record()
             value.update(profile='aura-peer', scope='issue-bound')
             with self.assertRaisesRegex(module.InvalidRecord, 'schema 2 field in schema 1 record'):
-                self.evaluate(module, value, expected_scope='issue-bound', frozen_requirements=FROZEN)
+                self.evaluate(module, value, expected_scope='issue-bound', frozen_requirements=FROZEN,
+                              min_schema=1)
             with self.assertRaisesRegex(module.InvalidRecord, 'issue-bound'):
                 self.evaluate(module, peer(), frozen_requirements=FROZEN)
         self.each_copy(check)
@@ -1912,6 +1915,300 @@ class IssueBoundScopeTests(unittest.TestCase):
                     result = subprocess.run(args, capture_output=True, text=True)
                     self.assertEqual(2, result.returncode, result.stdout + result.stderr)
                     self.assertFalse(json.loads(result.stdout)['valid'])
+
+
+def origin_gap(value, gap_id='G-origin', material=True):
+    value['verification_gaps'].append({'id': gap_id, 'material': material, 'cause': 'environment',
+                                       'evidence': ['merge-base build failed; origin of the defect not evidenced']})
+    return value
+
+
+MAINTAINER_ITEM = 'Maintainer decision: accept the pre-existing page overflow as a residual or fix it first'
+
+
+class HardeningCase(unittest.TestCase):
+    def evaluate(self, module, value, **options):
+        params = {'expected_profile': value['profile'], 'expected_base': BASE, 'expected_head': HEAD,
+                  'changed_files': ['src/paging.py'], 'required_checks': ['tests'], 'policy_known': True,
+                  'expected_requirements': EXPECTED_REQUIREMENTS}
+        params.update(options)
+        return module.evaluate(value, **params)
+
+    def each_copy(self, check):
+        for name, module in COPIES.items():
+            with self.subTest(copy=name):
+                check(module)
+
+
+class UnknownOriginTests(HardeningCase):
+    def test_unknown_origin_critical_defect_cannot_approve(self):
+        def check(module):
+            for profile in ('general', 'aura-peer', 'aura-self'):
+                with self.subTest(profile=profile):
+                    value = current(profile=profile, findings=[finding(severity='Critical', origin='unknown')])
+                    with self.assertRaisesRegex(module.InvalidRecord, 'missing origin_gap: finding:F1'):
+                        self.evaluate(module, value)
+        self.each_copy(check)
+
+    def test_origin_decides_between_blocker_residual_and_gap(self):
+        def check(module):
+            for profile in ('general', 'aura-peer'):
+                with self.subTest(profile=profile):
+                    change = current(profile=profile, findings=[finding(severity='Critical')],
+                                     claimed_verdict='REQUEST_CHANGES')
+                    result = self.evaluate(module, change)
+                    self.assertEqual(('REQUEST_CHANGES', ['finding:F1'], [], []),
+                                     (result['verdict'], result['blockers'], result['residuals'],
+                                      result['unresolved_origins']))
+                    base = current(profile=profile, findings=[finding(origin='base')])
+                    result = self.evaluate(module, base)
+                    self.assertEqual(('APPROVE', [], ['F1'], []),
+                                     (result['verdict'], result['blockers'], result['residuals'],
+                                      result['unresolved_origins']))
+                    unknown = origin_gap(current(
+                        profile=profile, claimed_verdict='NEEDS_REVIEW', claimed_run_status='incomplete',
+                        findings=[finding(severity='Critical', origin='unknown', origin_gap='G-origin')]))
+                    result = self.evaluate(module, unknown)
+                    self.assertEqual(('NEEDS_REVIEW', [], [], ['F1']),
+                                     (result['verdict'], result['blockers'], result['residuals'],
+                                      result['unresolved_origins']))
+                    self.assertIn('unresolved origin: F1', result['incomplete_reasons'])
+                    self.assertEqual(('incomplete', ['environment']),
+                                     (result['run_status']['state'], result['run_status']['causes']))
+        self.each_copy(check)
+
+    def test_self_mode_still_refuses_and_records_the_gap(self):
+        def check(module):
+            value = origin_gap(current(profile='aura-self', claimed_verdict='REQUEST_CHANGES',
+                                       claimed_run_status='incomplete',
+                                       findings=[finding(origin='unknown', origin_gap='G-origin')]))
+            result = self.evaluate(module, value)
+            self.assertEqual(('REQUEST_CHANGES', ['F1'], ['F1']),
+                             (result['verdict'], result['self_disqualifying'], result['unresolved_origins']))
+        self.each_copy(check)
+
+    def test_another_blocker_still_decides_the_verdict(self):
+        def check(module):
+            value = origin_gap(current(profile='aura-peer', claimed_verdict='REQUEST_CHANGES',
+                                       claimed_run_status='incomplete',
+                                       findings=[finding(origin='unknown', origin_gap='G-origin'),
+                                                 finding(id='F2')]))
+            result = self.evaluate(module, value)
+            self.assertEqual((['finding:F2'], ['F1']), (result['blockers'], result['unresolved_origins']))
+        self.each_copy(check)
+
+    def test_unknown_origin_needs_a_gap_on_every_route_and_active_state(self):
+        def check(module):
+            for changes in ({'route': 'observation'}, {'route': 'carried'},
+                            {'status': 'deferred-with-rationale'}, {'severity': 'Style'}):
+                with self.subTest(changes=changes):
+                    value = current(profile='aura-peer', findings=[finding(origin='unknown', **changes)])
+                    with self.assertRaisesRegex(module.InvalidRecord, 'missing origin_gap'):
+                        self.evaluate(module, value)
+        self.each_copy(check)
+
+    def test_origin_gap_applies_only_to_an_active_unevidenced_defect(self):
+        def check(module):
+            for changes in ({'origin': 'change'}, {'origin': 'base'}, {'defect': False},
+                            {'reachable': False}, {'status': 'fixed-and-verified'},
+                            {'status': 'rejected-with-evidence'}):
+                with self.subTest(changes=changes):
+                    fields = {'origin': 'unknown', 'origin_gap': 'G-origin'}
+                    fields.update(changes)
+                    value = origin_gap(current(profile='aura-peer', findings=[finding(**fields)]))
+                    with self.assertRaisesRegex(module.InvalidRecord, 'field not applicable'):
+                        self.evaluate(module, value)
+        self.each_copy(check)
+
+    def test_origin_gap_must_name_a_material_gap(self):
+        def check(module):
+            for value in (current(profile='aura-peer', findings=[finding(origin='unknown', origin_gap='G-origin')]),
+                          origin_gap(current(profile='aura-peer',
+                                             findings=[finding(origin='unknown', origin_gap='G-origin')]),
+                                     material=False),
+                          origin_gap(current(profile='aura-peer', findings=[finding(origin='unknown', origin_gap='G9')])),
+                          origin_gap(current(profile='aura-peer', findings=[finding(origin='unknown', origin_gap='')])),
+                          origin_gap(current(profile='aura-peer',
+                                             findings=[finding(origin='unknown', origin_gap=['G-origin'])]))):
+                with self.subTest(value=value['findings'][0]['origin_gap']):
+                    value.update(claimed_verdict='NEEDS_REVIEW', claimed_run_status='incomplete')
+                    with self.assertRaisesRegex(module.InvalidRecord, 'material verification gap'):
+                        self.evaluate(module, value)
+        self.each_copy(check)
+
+    def test_legacy_record_reads_unknown_origin_as_incomplete(self):
+        def check(module):
+            value = record()
+            value['findings'] = [finding(severity='Critical', origin='unknown')]
+            with self.assertRaisesRegex(module.InvalidRecord, 'claimed verdict inconsistent'):
+                self.evaluate(module, value)
+            value['claimed_verdict'] = 'NEEDS_REVIEW'
+            result = self.evaluate(module, value)
+            self.assertEqual(('NEEDS_REVIEW', ['F1'], ['unknown']),
+                             (result['verdict'], result['unresolved_origins'], result['run_status']['causes']))
+            value['findings'][0]['origin_gap'] = 'G-origin'
+            with self.assertRaisesRegex(module.InvalidRecord, 'schema 2 field in schema 1 record'):
+                self.evaluate(module, origin_gap(value))
+        self.each_copy(check)
+
+
+class ResidualTests(HardeningCase):
+    def test_active_base_origin_findings_are_listed(self):
+        def check(module):
+            for profile in ('general', 'aura-peer'):
+                with self.subTest(profile=profile):
+                    value = current(profile=profile, findings=[
+                        finding(origin='base'),
+                        finding(id='F2', origin='base', severity='Style'),
+                        finding(id='F3', origin='base', status='fixed-and-verified'),
+                        finding(id='F4', origin='base', route='observation'),
+                        finding(id='F5', origin='base', defect=False, status='deferred-with-rationale')])
+                    result = self.evaluate(module, value)
+                    self.assertEqual(('APPROVE', ['F1', 'F5'], {}),
+                                     (result['verdict'], result['residuals'], result['maintainer_decisions']))
+        self.each_copy(check)
+
+    def test_critical_peer_residual_needs_a_maintainer_decision(self):
+        def check(module):
+            value = current(profile='aura-peer', findings=[finding(severity='Critical', origin='base')])
+            with self.assertRaisesRegex(module.InvalidRecord, 'missing maintainer_decision: finding:F1'):
+                self.evaluate(module, value)
+            value['findings'][0]['maintainer_decision'] = MAINTAINER_ITEM
+            result = self.evaluate(module, value)
+            self.assertEqual(('APPROVE', ['F1'], {'F1': MAINTAINER_ITEM}),
+                             (result['verdict'], result['residuals'], result['maintainer_decisions']))
+        self.each_copy(check)
+
+    def test_maintainer_decision_applies_only_to_an_active_critical_peer_residual(self):
+        def check(module):
+            cases = [({'severity': 'Minor'}, 'aura-peer'), ({'origin': 'change'}, 'aura-peer'),
+                     ({'origin': 'unknown', 'origin_gap': 'G-origin'}, 'aura-peer'),
+                     ({'status': 'fixed-and-verified'}, 'aura-peer'), ({'route': 'observation'}, 'aura-peer'),
+                     ({}, 'general'), ({}, 'aura-self')]
+            for changes, profile in cases:
+                with self.subTest(changes=changes, profile=profile):
+                    fields = {'severity': 'Critical', 'origin': 'base', 'maintainer_decision': MAINTAINER_ITEM}
+                    fields.update(changes)
+                    value = origin_gap(current(profile=profile, findings=[finding(**fields)]))
+                    with self.assertRaisesRegex(module.InvalidRecord, 'field not applicable'):
+                        self.evaluate(module, value)
+        self.each_copy(check)
+
+    def test_malformed_maintainer_decision_is_rejected(self):
+        def check(module):
+            for item in ('', '   ', ['decision'], 7, None):
+                with self.subTest(item=item):
+                    value = current(profile='aura-peer', findings=[finding(severity='Critical', origin='base',
+                                                                           maintainer_decision=item)])
+                    with self.assertRaisesRegex(module.InvalidRecord, 'maintainer decision'):
+                        self.evaluate(module, value)
+        self.each_copy(check)
+
+    def test_legacy_peer_residual_reads_incomplete(self):
+        def check(module):
+            value = record()
+            value['profile'] = 'aura-peer'
+            value['findings'] = [finding(severity='Critical', origin='base')]
+            with self.assertRaisesRegex(module.InvalidRecord, 'claimed verdict inconsistent'):
+                self.evaluate(module, value, min_schema=1)
+            value['claimed_verdict'] = 'NEEDS_REVIEW'
+            result = self.evaluate(module, value, min_schema=1)
+            self.assertIn('residual without maintainer decision: F1', result['incomplete_reasons'])
+            self.assertEqual(['unknown'], result['run_status']['causes'])
+        self.each_copy(check)
+
+
+class MinimumSchemaTests(HardeningCase):
+    def legacy(self, profile):
+        value = record()
+        value['profile'] = profile
+        return value
+
+    def test_aura_profiles_refuse_schema_1_by_default(self):
+        def check(module):
+            for profile in ('aura-peer', 'aura-self'):
+                with self.subTest(profile=profile):
+                    with self.assertRaisesRegex(module.InvalidRecord,
+                                                'schema 1 is below the minimum schema 2'):
+                        self.evaluate(module, self.legacy(profile))
+                    self.assertEqual('APPROVE', self.evaluate(module, self.legacy(profile), min_schema=1)['verdict'])
+                    self.assertEqual('APPROVE', self.evaluate(module, current(profile=profile))['verdict'])
+        self.each_copy(check)
+
+    def test_general_profile_keeps_schema_1_unless_the_call_requires_2(self):
+        def check(module):
+            self.assertEqual('APPROVE', self.evaluate(module, record())['verdict'])
+            with self.assertRaisesRegex(module.InvalidRecord, 'below the minimum'):
+                self.evaluate(module, record(), min_schema=2)
+            self.assertEqual('APPROVE', self.evaluate(module, current(), min_schema=2)['verdict'])
+        self.each_copy(check)
+
+    def test_minimum_schema_value_is_checked(self):
+        def check(module):
+            for value in (0, 3, '2', True, 2.0):
+                with self.subTest(value=value):
+                    with self.assertRaisesRegex(module.InvalidRecord, 'minimum schema'):
+                        self.evaluate(module, current(), min_schema=value)
+        self.each_copy(check)
+
+    def test_cli_min_schema(self):
+        for script in (SCRIPT, PEER_SCRIPT):
+            with self.subTest(script=script.parent.parent.name), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                artifact, changed = root / 'review.json', root / 'changed.json'
+                artifact.write_text(json.dumps(self.legacy('aura-peer')))
+                changed.write_text(json.dumps(['src/paging.py']))
+                args = [sys.executable, str(script), str(artifact), '--expected-profile', 'aura-peer',
+                        '--expected-base', BASE, '--expected-head', HEAD, '--changed-files', str(changed),
+                        '--require-check', 'tests', '--policy-known', *inventory_args(root)]
+                result = subprocess.run(args, capture_output=True, text=True)
+                self.assertEqual(2, result.returncode, result.stdout + result.stderr)
+                self.assertIn('below the minimum', json.loads(result.stdout)['errors'][0])
+                result = subprocess.run(args + ['--min-schema', '1'], capture_output=True, text=True)
+                self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+                result = subprocess.run(args + ['--min-schema', '3'], capture_output=True, text=True)
+                self.assertEqual(2, result.returncode, result.stdout + result.stderr)
+
+
+class RequiredCheckIdentityTests(HardeningCase):
+    NAMES = ['CI//lint', 'lint/', './lint', 'win\\build', 'build / test (ubuntu-latest)', '../escape', '/abs']
+
+    def with_checks(self, names):
+        value = record()
+        value['checks'] = [{'id': name, 'required': True, 'status': 'passed', 'attribution': 'not_applicable',
+                            'head': HEAD, 'evidence': ['run:' + name]} for name in names]
+        return value
+
+    def test_any_nonempty_unique_check_name_is_accepted(self):
+        def check(module):
+            result = self.evaluate(module, self.with_checks(self.NAMES), required_checks=self.NAMES)
+            self.assertEqual('APPROVE', result['verdict'])
+            value = self.with_checks([])
+            value['claimed_verdict'] = 'NEEDS_REVIEW'
+            result = self.evaluate(module, value, required_checks=['CI//lint'])
+            self.assertEqual(['missing required check: CI//lint'], result['incomplete_reasons'])
+        self.each_copy(check)
+
+    def test_empty_or_duplicate_check_names_are_rejected(self):
+        def check(module):
+            for names in ([''], ['   '], ['lint', 'lint'], [7], [None]):
+                with self.subTest(names=names):
+                    with self.assertRaisesRegex(module.InvalidRecord, 'required check identities'):
+                        self.evaluate(module, self.with_checks(['lint']), required_checks=names)
+        self.each_copy(check)
+
+    def test_cli_accepts_a_slash_check_name(self):
+        for script in (SCRIPT, PEER_SCRIPT):
+            with self.subTest(script=script.parent.parent.name), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                artifact, changed = root / 'review.json', root / 'changed.json'
+                artifact.write_text(json.dumps(self.with_checks(['CI//lint'])))
+                changed.write_text(json.dumps(['src/paging.py']))
+                result = subprocess.run([sys.executable, str(script), str(artifact), '--expected-profile', 'general',
+                                         '--expected-base', BASE, '--expected-head', HEAD,
+                                         '--changed-files', str(changed), '--require-check', 'CI//lint',
+                                         '--policy-known', *inventory_args(root)], capture_output=True, text=True)
+                self.assertEqual(0, result.returncode, result.stdout + result.stderr)
 
 
 if __name__ == '__main__':

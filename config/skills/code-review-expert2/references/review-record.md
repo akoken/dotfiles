@@ -56,8 +56,9 @@ No score, row count, JSON field or validator output proves that those observatio
 ## Record fields
 
 Use schema_version 2 and profile general, aura-peer or aura-self. Schema 1 is the legacy
-shape without causes; the validator still accepts it and reads what it lacks as unknown
-(see run status below). The record contains:
+shape without causes. The validator accepts it only when the trusted minimum schema allows
+it (--min-schema, default 2 for aura-peer and aura-self, 1 for general) and then reads what
+it lacks as unknown (see run status below). The record contains:
 
 - skill: the identity of the skill that ran: name, version (its SKILL.md metadata.version,
   X.Y.Z) and fingerprint. Compute the fingerprint with
@@ -67,7 +68,8 @@ shape without causes; the validator still accepts it and reads what it lacks as 
   sorted by path bytes (eval/, `__pycache__` and .DS_Store excluded; symlinks and paths
   containing a newline or other control character refused, since they could forge or hide
   a line). On a clean tree it equals `find SKILL.md references scripts -type f | LC_ALL=C
-  sort | xargs shasum -a 256 | shasum -a 256`. Write the same three values in the report
+  sort | xargs shasum -a 256 | shasum -a 256`; the bundled scripts write no bytecode into
+  the package, so a review run keeps that equality. Write the same three values in the report
   header. Schema 2 requires it. A schema 1 record without skill (or with null) stays valid
   and reads as identity unknown, never as the current version.
 - reviewer: who ran the review, as host (the runner, for example the agent CLI) and
@@ -175,6 +177,21 @@ shape without causes; the validator still accepts it and reads what it lacks as 
   reachable Minor defect with route finding, beside security_boundary, non_blocking or any
   declared blocking reason, and when the id does not name a material verification gap. It
   lists the active ones under unresolved_boundaries in its output.
+  origin_gap, schema 2, names the material verification gap that leaves the origin of a
+  verified defect unresolved. Every open or deferred finding with defect and reachable true
+  and origin unknown carries it, in every profile and on every route: a verified defect whose
+  origin is not evidenced is a material verification gap, never a residual and never a pass.
+  The linked gap makes the run incomplete, so the verdict is NEEDS_REVIEW unless another
+  blocker exists. The validator rejects origin_gap on any other finding and when the id does
+  not name a material verification gap, lists the active ones under unresolved_origins, and
+  reads such a finding in a schema 1 record as an incompleteness source with cause unknown.
+  An open or deferred Critical or Minor finding with route finding and origin base is a
+  residual; the validator lists residuals in every profile. Under profile aura-peer a
+  Critical residual carries maintainer_decision, schema 2: the nonempty text of the
+  Maintainer decision item the report gives after the verdict. The validator rejects it on
+  any other finding or profile, copies it into maintainer_decisions in its output, and reads
+  a Critical aura-peer residual in a schema 1 record as an incompleteness source with cause
+  unknown.
   On a re-review, every finding whose ID is not in rereview.prior_finding_ids records
   present_at_previous_head: yes when evidence (code at previous_head, a probe there) shows
   the defect already existed at the previously reviewed head, no when evidence shows a later
@@ -222,8 +239,9 @@ completion is never evidence of it.
 The run is incomplete exactly when an incompleteness source exists: a material verification
 gap, an unreviewed file, a false dimensions_complete or context_complete, an unresolved
 contract, an unverified requirement, an open required check, a required check absent from
-the record, an unresolved required-check policy, an empty changed-file set, or a stopped
-run. Each source becomes one run_status reason with its cause, authority and evidence; a
+the record, an unresolved required-check policy, an empty changed-file set, a verified
+defect of unresolved origin, a schema 1 Critical peer residual without its maintainer
+decision, or a stopped run. Each source becomes one run_status reason with its cause, authority and evidence; a
 linked source takes the cause and evidence of its gap. A schema 2 record that leaves any
 record-side source without its cause or gap link, links to a missing or non-material gap,
 or claims a run status other than the computed one, is invalid. Causes:
@@ -310,9 +328,13 @@ any drift invalidates the record.
 --frozen-requirements is rejected outside issue-bound scope.
 Supply --expected-patch-digest for dirty input, --baseline-head and --delta-files for delta reuse,
 and repeat --require-check for each required gate/pass from trusted policy and the review
-plan. Requiredness and completeness of that list must be resolved outside the artifact;
+plan. A check identity is any nonempty text, slashes included (a CI check name such as
+`CI / lint`), and each appears once. Requiredness and completeness of that list must be resolved outside the artifact;
 do not trust the record to define its own policy. Pass --policy-known only after that step.
-An unknown required-check policy produces NEEDS_REVIEW. To bind the record to the skill
+An unknown required-check policy produces NEEDS_REVIEW. A record below the trusted minimum
+schema is invalid: pass --min-schema 1 only to validate a legacy schema 1 record in an aura
+profile deliberately, and --min-schema 2 to require the current shape in a general review.
+To bind the record to the skill
 that should have run, pass --expected-skill-version and --expected-skill-fingerprint taken
 from a trusted source, such as the pinned release commit hashed with a script copy outside
 the installed package; a package's own script cannot vouch for that package. Pass
@@ -338,7 +360,9 @@ expected values supplied and matched), self_reported or unknown, reviewer (host 
 model_family) with reviewer_identity read the same way, scope (only when the record states
 one) and requirements_frozen (issue-bound only, always true on a valid record),
 non_blocking (active finding IDs grouped by basis, with out_of_scope listed only under issue-bound scope, empty outside aura-peer), unresolved_boundaries (finding IDs carrying
-boundary_gap), run_status (state, claimed,
+boundary_gap), unresolved_origins (finding IDs carrying origin_gap), residuals (active
+base-origin Critical and Minor finding IDs), maintainer_decisions (each Critical peer
+residual's ID mapped to its decision item), run_status (state, claimed,
 approved_scope_status, causes, authorities, stopped and one reason per incompleteness source)
 and, on a re-review, the new finding IDs grouped by present_at_previous_head and
 baseline_identity: state, delta_allowed, disclosure_required (a qualified delta the report
@@ -369,12 +393,13 @@ content from the head commit through git, never from the working tree, and check
    each whitespace run is collapsed to one space and both ends are trimmed, and either the
    anchor's line is one of the matches or, without a line, the quote matches a single line.
    A quote of an open or deferred finding bound to another commit is a mismatch;
-2. every open or deferred finding with route finding and origin change has a verified quote
-   at head in a changed file, unless it was admitted through the contract or the PR body
-   (blocking reasons unmet_requirement, contradicted_claim or missing_issue). String and
-   path-only anchors prove no location. The one exception is a path-only anchor on a
-   changed file with no line to quote at head (deleted, not a regular file, not UTF-8, or
-   blank); the output lists it under file_level and the report must disclose it. Closed
+2. every open or deferred finding with route finding has a verified quote at head: in a
+   changed file for origin change, in any file for origin base or unknown, unless it was
+   admitted through the contract or the PR body (blocking reasons unmet_requirement,
+   contradicted_claim or missing_issue). String and path-only anchors prove no location.
+   The one exception is a path-only anchor on a file with no line to quote at head
+   (deleted, not a regular file, not UTF-8, or blank), a changed file for origin change;
+   the output lists it under file_level and the report must disclose it. Closed
    findings are exempt: a fix that restores a file to its base state removes it from the
    diff, and their quotes stay checked at their own commit under check 1.
 

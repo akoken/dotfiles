@@ -1,9 +1,11 @@
 """Exercise anchor verification against real git commits, with real and fabricated anchors."""
 
+import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -303,6 +305,38 @@ class VerifyAnchorsTests(unittest.TestCase):
             self.assertEqual(2, result.returncode)
             self.assertEqual(['duplicate JSON key'], json.loads(result.stdout)['errors'])
 
+    def test_non_change_finding_needs_a_verified_quote_at_head(self):
+        outside = [{'path': 'src/other.py', 'quote': 'return cache.get(key)'}]
+        for origin in ('base', 'unknown'):
+            with self.subTest(origin=origin):
+                result = self.check(finding(origin=origin, anchors=outside))
+                self.assertTrue(result['verified'], result)
+                self.assertEqual({('F1', 0): 2}, self.resolved(result))
+                for anchors in (['static:src/other.py:2'], [{'path': 'src/other.py'}]):
+                    with self.subTest(anchors=anchors):
+                        result = self.check(finding(origin=origin, anchors=anchors))
+                        self.assertEqual([('F1', None, 'no verified quote at head')], self.problems(result))
+                result = self.check(finding(origin=origin, anchors=[{'path': 'src/other.py', 'quote': 'invented'}]))
+                self.assertEqual([('F1', 0, 'quote not found at head'), ('F1', None, 'no verified quote at head')],
+                                 self.problems(result))
+                result = self.check(finding(origin=origin, anchors=[{'path': 'src/binary.dat'}]),
+                                    changed=['src/paging.py'])
+                self.assertTrue(result['verified'], result)
+                self.assertEqual([{'finding': 'F1', 'anchor': 0, 'path': 'src/binary.dat',
+                                   'reason': 'file is not UTF-8 text at head'}], result['file_level'])
+
+    def test_non_change_exemptions_match_change_findings(self):
+        unlocated = ['static:src/other.py:2']
+        for origin in ('base', 'unknown'):
+            with self.subTest(origin=origin):
+                closed = finding(origin=origin, anchors=unlocated)
+                closed['status'] = 'fixed-and-verified'
+                result = self.check(closed, finding('F2', origin=origin, route='observation', anchors=[]),
+                                    finding('F3', origin=origin, route='carried', anchors=unlocated),
+                                    finding('F4', origin=origin, reasons=['unmet_requirement'], anchors=unlocated))
+                self.assertTrue(result['verified'], result)
+                self.assertEqual(['F4'], result['contract_admitted'])
+
 
 VALIDATOR = ROOT / 'config/skills/pr-review2/scripts/review_record.py'
 
@@ -413,6 +447,33 @@ class ClosedFindingTests(unittest.TestCase):
         # Healthy neighbour: a rejected finding is closed too.
         validator, verifier = self.run_both(self.record('rejected-with-evidence'))
         self.assertEqual((0, 0), (validator.returncode, verifier.returncode), verifier.stdout)
+
+
+class BytecodeTests(unittest.TestCase):
+    def test_running_the_verifier_leaves_the_fingerprint_recipe_intact(self):
+        source = ROOT / 'config/skills/pr-review2'
+        with tempfile.TemporaryDirectory() as directory:
+            skill = Path(directory) / 'pr-review2'
+            for part in ('SKILL.md', 'references', 'scripts'):
+                origin = source / part
+                if origin.is_dir():
+                    shutil.copytree(origin, skill / part, ignore=shutil.ignore_patterns('__pycache__'))
+                else:
+                    skill.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(origin, skill / part)
+            env = {key: value for key, value in os.environ.items() if key != 'PYTHONDONTWRITEBYTECODE'}
+            result = subprocess.run([sys.executable, str(skill / 'scripts/verify_anchors.py'), '--help'],
+                                    capture_output=True, text=True, env=env)
+            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+            self.assertEqual([], sorted(str(path.relative_to(skill)) for path in skill.rglob('__pycache__')))
+            files = sorted((path.relative_to(skill).as_posix() for part in ('SKILL.md', 'references', 'scripts')
+                            for path in ([skill / part] if (skill / part).is_file()
+                                         else (skill / part).rglob('*')) if path.is_file()),
+                           key=os.fsencode)
+            recipe = hashlib.sha256(b''.join(
+                hashlib.sha256((skill / name).read_bytes()).hexdigest().encode() + b'  '
+                + os.fsencode(name) + b'\n' for name in files)).hexdigest()
+            self.assertEqual(MODULE.record_tools.skill_fingerprint(skill), recipe)
 
 
 if __name__ == '__main__':

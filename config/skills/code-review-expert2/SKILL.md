@@ -2,7 +2,7 @@
 name: code-review-expert2
 description: "Review a diff, branch, commit range, or PR using verified findings, explicit coverage, risk-based re-review, and an incomplete-review verdict. Use for general code reviews; use pr-review2 for AURA merge-readiness or pre-PR self-review."
 metadata:
-  version: "2.10.1"
+  version: "2.11.0"
   derived-from: code-review-expert
 ---
 
@@ -63,7 +63,9 @@ For each verified, admitted item compute `Blocker?` independently of severity. Y
    and mark the gate unresolved rather than declaring a regression or a clean pass.
 
 Only these branches create blockers. A reachable defect may block even when its impact
-is Minor. A label alone cannot create a blocker. Missing new tests alone do not prove
+is Minor. A verified defect whose origin is not evidenced is a material verification gap,
+never a pre-existing residual or a pass: record origin unknown with origin_gap under the
+review record. A label alone cannot create a blocker. Missing new tests alone do not prove
 a runtime defect; evaluate behavioral risk, existing coverage, and explicit requirements.
 
 Complete the planned pass after finding a blocker. When one defect class appears, inspect

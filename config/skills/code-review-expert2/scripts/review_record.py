@@ -17,6 +17,7 @@ VERSION = re.compile(r'[0-9]+\.[0-9]+\.[0-9]+\Z')
 PACKAGE_PARTS = ('SKILL.md', 'references', 'scripts')
 PRESENCE = ('yes', 'no', 'unknown')
 SCHEMAS = (1, 2)
+MIN_SCHEMA = {'general': 1, 'aura-peer': 2, 'aura-self': 2}
 UNKNOWN = 'unknown'
 RUN_STATES = ('complete', 'incomplete')
 # Why a run lacks full-PR assurance. scope_limit is the only deliberate, approved cause.
@@ -231,7 +232,8 @@ def evaluate(record, *, expected_profile, expected_base, expected_head, changed_
              delta_files=None, expected_skill_version=None, expected_skill_fingerprint=None,
              expected_previous_head=None, expected_model_family=None,
              expected_previous_skill_version=None, expected_previous_skill_fingerprint=None,
-             expected_previous_model_family=None, expected_scope=None, frozen_requirements=None):
+             expected_previous_model_family=None, expected_scope=None, frozen_requirements=None,
+             min_schema=None):
     """Return canonical verdict, run status and reasons, or reject malformed/inconsistent evidence."""
     try:
         require(isinstance(record, dict) and type(record['schema_version']) is int
@@ -258,6 +260,10 @@ def evaluate(record, *, expected_profile, expected_base, expected_head, changed_
         profile = record['profile']
         require(expected_profile in ('general', 'aura-peer', 'aura-self')
                 and profile == expected_profile, 'profile differs from trusted review mode')
+        floor = MIN_SCHEMA[expected_profile] if min_schema is None else min_schema
+        require(type(floor) is int and floor in SCHEMAS, 'minimum schema')
+        require(record['schema_version'] >= floor, 'schema %d is below the minimum schema %d'
+                % (record['schema_version'], floor))
         require(isinstance(expected_base, str) and SHA.fullmatch(expected_base)
                 and isinstance(expected_head, str) and SHA.fullmatch(expected_head), 'expected revisions')
         subject = record['subject']
@@ -427,7 +433,10 @@ def evaluate(record, *, expected_profile, expected_base, expected_head, changed_
                     'claimed baseline identity inconsistent with recorded identities')
         presence = {value: [] for value in PRESENCE}
 
-        required = paths(list(required_checks), 'required check identities')
+        required = list(required_checks)
+        require(all(text(item) for item in required) and len(set(required)) == len(required),
+                'required check identities')
+        required = set(required)
         checks = object_list(record, 'checks')
         check_ids = {item['id'] for item in checks}
         for item in sorted(required - check_ids):
@@ -457,7 +466,7 @@ def evaluate(record, *, expected_profile, expected_base, expected_head, changed_
                     'requirement IDs or text differ from the frozen first-round inventory')
         bases = NON_BLOCKING_BASES + ((OUT_OF_SCOPE,) if issue_bound else ())
         self_findings, relaxed = set(), {basis: [] for basis in bases}
-        unresolved_boundaries = []
+        unresolved_boundaries, unresolved_origins, residuals, maintainer_decisions = [], [], [], {}
         reasons = {'introduced_defect', 'unmet_requirement', 'contradicted_claim', 'introduced_gate_failure'}
         if profile != 'general':
             reasons |= {'aspirational_doc', 'missing_issue'}
@@ -551,6 +560,22 @@ def evaluate(record, *, expected_profile, expected_base, expected_head, changed_
                 linked(finding, 'unresolved boundary: ' + finding['id'], 'finding:' + finding['id'],
                        True, finding['evidence'], key='boundary_gap')
                 unresolved_boundaries.append(finding['id'])
+            unresolved_origin = active and is_defect and is_reachable and finding['origin'] == UNKNOWN
+            linked(finding, 'unresolved origin: ' + finding['id'], 'finding:' + finding['id'],
+                   unresolved_origin, finding['evidence'], key='origin_gap')
+            if unresolved_origin:
+                unresolved_origins.append(finding['id'])
+            residual = (active and finding['route'] == 'finding' and finding['origin'] == 'base'
+                        and finding['severity'] in ('Critical', 'Minor'))
+            if residual:
+                residuals.append(finding['id'])
+            decision_needed = residual and profile == 'aura-peer' and finding['severity'] == 'Critical'
+            if schema2_field(finding, ('maintainer_decision',), 'finding:' + finding['id'], decision_needed):
+                require(text(finding['maintainer_decision']), 'maintainer decision item: finding:' + finding['id'])
+                maintainer_decisions[finding['id']] = finding['maintainer_decision']
+            elif decision_needed:
+                incomplete('residual without maintainer decision: ' + finding['id'], 'finding:' + finding['id'],
+                           UNKNOWN, None, finding['evidence'])
             is_blocker = active and ((introduced_defect and not non_blocking and not boundary_gap)
                                      or bool(set(declared) - relaxed_reasons))
             require(not is_blocker or finding['route'] == 'finding', 'blocker hidden in routed observation')
@@ -612,6 +637,8 @@ def evaluate(record, *, expected_profile, expected_base, expected_head, changed_
                   'incomplete_reasons': sorted(gaps), 'errors': [],
                   'non_blocking': {basis: sorted(ids) for basis, ids in relaxed.items()},
                   'unresolved_boundaries': sorted(unresolved_boundaries),
+                  'unresolved_origins': sorted(unresolved_origins), 'residuals': sorted(residuals),
+                  'maintainer_decisions': maintainer_decisions,
                   'author_recorded_requirements': sorted(author_recorded),
                   'run_status': status, 'schema_version': record['schema_version'],
                   'subject': {key: subject[key] for key in ('base', 'head', 'patch_digest')}}
@@ -686,6 +713,8 @@ def main():
     parser.add_argument('--frozen-requirements',
                         help='issue-bound scope: the first completed round\'s expected-requirements.json')
     parser.add_argument('--policy-known', action='store_true')
+    parser.add_argument('--min-schema', type=int, choices=SCHEMAS,
+                        help='lowest accepted schema_version; default 2 for aura profiles, 1 for general')
     parser.add_argument('--expected-skill-version')
     parser.add_argument('--expected-skill-fingerprint')
     parser.add_argument('--expected-previous-head')
@@ -730,7 +759,8 @@ def main():
                           expected_previous_skill_version=args.expected_previous_skill_version,
                           expected_previous_skill_fingerprint=args.expected_previous_skill_fingerprint,
                           expected_previous_model_family=args.expected_previous_model_family,
-                          expected_scope=args.expected_scope, frozen_requirements=frozen_requirements)
+                          expected_scope=args.expected_scope, frozen_requirements=frozen_requirements,
+                          min_schema=args.min_schema)
         print(json.dumps(result, sort_keys=True))
         return 0 if result['verdict'] == 'APPROVE' else 1
     except (InvalidRecord, OSError, ValueError, RecursionError) as error:
