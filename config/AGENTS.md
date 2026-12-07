@@ -1,5 +1,5 @@
 # Communication
-- Reply in Turkish. Code,comments,commit messages,identifiers:English.
+- Reply in Turkish. Code,commit messages,identifiers:English.
 - Never use the em dash "—".Use plain dash "-" instead.
 
 # General Rules
