@@ -14,13 +14,16 @@ executed. Two checks run:
    lines and is the one reported; without a line, the quote must match a
    single line. Only a closed finding (fixed-and-verified or
    rejected-with-evidence) may bind a quote to a commit other than the head.
-2. Every active (open or deferred-with-rationale) admitted change finding
-   (route finding, origin change, not admitted through the contract with
-   unmet_requirement, contradicted_claim or missing_issue) has a verified
-   quote at head in a changed file. The only exception is a path-only anchor
-   on a changed file with no line to quote at head (absent, not a regular
-   file, not UTF-8, or blank); it is listed under file_level. String and
-   path-only anchors prove no location otherwise. A closed finding may refer
+2. Every active (open or deferred-with-rationale) admitted finding (route
+   finding, not admitted through the contract with unmet_requirement,
+   contradicted_claim or missing_issue) has a verified quote at head: in a
+   changed file for origin change, in any file for origin base or unknown.
+   The only exception is a path-only anchor on a file with no line to quote
+   at head (absent, not a regular file, not UTF-8, or blank), a changed file
+   for origin change. An absent path counts only when the trusted changed-file
+   list names it, which evidences its deletion; a path that never existed is
+   a mismatch. It is listed under file_level. String and path-only
+   anchors prove no location otherwise. A closed finding may refer
    to a file that has since left the diff, so it is exempt from this check.
 
 Exit codes: 0 every check passed, 1 at least one mismatch (each names its
@@ -39,7 +42,11 @@ import sys
 _SPEC = importlib.util.spec_from_file_location(
     'review_record', Path(__file__).resolve().parent / 'review_record.py')
 record_tools = importlib.util.module_from_spec(_SPEC)
-_SPEC.loader.exec_module(record_tools)
+_WRITE_BYTECODE, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+try:
+    _SPEC.loader.exec_module(record_tools)
+finally:
+    sys.dont_write_bytecode = _WRITE_BYTECODE
 InvalidRecord, require = record_tools.InvalidRecord, record_tools.require
 
 # Findings admitted through the linked contract or the PR body need no changed line.
@@ -203,26 +210,28 @@ def check(record, *, expected_head, changed_files, repo):
                 resolved.append({'finding': finding['id'], 'anchor': index,
                                  'path': anchor['path'], 'line': line, 'commit': commit})
             # A closed finding's file may have left the diff (a fix restoring it to base).
-            if not active or finding['route'] != 'finding' or finding['origin'] != 'change':
+            if not active or finding['route'] != 'finding':
                 continue
             if set(finding['blocking_reasons']) & CONTRACT_REASONS:
                 exempt.append(finding['id'])
                 continue
-            if quoted & changed:
+            in_diff = finding['origin'] == 'change'
+            if quoted & changed if in_diff else quoted:
                 continue
-            # A changed file with no quotable line (deleted, binary, empty) anchors by path alone;
+            # A file in scope with no quotable line (deleted, binary, empty) anchors by path alone;
             # the exception is listed so the report can disclose it.
             exceptions = []
             for index, anchor in enumerate(finding['anchors']):
-                if isinstance(anchor, dict) and anchor['path'] in changed and 'quote' not in anchor:
+                if isinstance(anchor, dict) and 'quote' not in anchor:
                     reason = unquotable(tree, anchor['path'])
-                    if reason:
+                    if reason and (anchor['path'] in changed or (not in_diff and reason != ABSENT)):
                         exceptions.append({'finding': finding['id'], 'anchor': index,
                                            'path': anchor['path'], 'reason': reason})
             if exceptions:
                 file_level.extend(exceptions)
             else:
-                mismatch(finding, None, None, 'no verified quote in a changed file')
+                mismatch(finding, None, None, 'no verified quote in a changed file' if in_diff
+                         else 'no verified quote at head')
         return {'valid': True, 'verified': not mismatches, 'head': expected_head,
                 'mismatches': mismatches, 'resolved': resolved, 'file_level': file_level,
                 'contract_admitted': sorted(exempt), 'string_anchors': sorted(set(unlocated)),

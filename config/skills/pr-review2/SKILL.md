@@ -2,7 +2,7 @@
 name: pr-review2
 description: "Review AURA pull requests for merge readiness, or run pre-PR self-review, with verified findings, safe isolated checkouts, bounded re-review, and explicit incomplete status. Use for AURA PR numbers or self mode; use code-review-expert2 for general repository reviews."
 metadata:
-  version: "2.14.0"
+  version: "2.15.0"
   derived-from: "pr-review 1.10.0"
   tags: [pr-review, merge-readiness, quality-gate, github, aura]
 ---
@@ -112,6 +112,8 @@ available; a normal code review or green mutation score cannot stand in for it.
 3. Compute `Blocker? Yes` only through these six branches:
    1. A reachable correctness, security, or regression defect introduced by the change.
       In peer mode a Minor one blocks only when it passes the materiality rules below.
+      A verified defect whose origin is not evidenced is a material verification gap, never
+      a residual or a pass: record origin unknown with origin_gap under the review record.
    2. A failed linked-issue requirement/DoD.
    3. An undisclosed partial implementation or contradicted PR-body claim.
    4. Diff-added aspirational documentation lacking the annotation that the project's own
@@ -210,7 +212,8 @@ already makes it Not ready to merge.
    and ask the author to open a follow-up issue. When the change makes the risk materially
    more likely or more severe, it is change-introduced and judged normally. A changed caller
    that makes untouched code regress is still admitted as a regression, as stated above. A
-   Critical residual also gets a Maintainer decision item after the verdict.
+   Critical residual also gets a Maintainer decision item after the verdict; the review
+   record carries its text as maintainer_decision.
 5. Deferral. Only Critical blockers must be fixed in the PR. A Minor that meets the bar may
    move to a follow-up issue the PR author opens when the PR body discloses it with the
    issue link (basis follow_up, status deferred-with-rationale). The reviewer never opens
