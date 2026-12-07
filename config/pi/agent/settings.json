@@ -1,5 +1,5 @@
 {
-  "lastChangelogVersion": "0.86.1",
+  "lastChangelogVersion": "1.7.0",
   "theme": "dark",
   "terminal": {
     "showTerminalProgress": true
@@ -11,5 +11,8 @@
   "quietStartup": true,
   "defaultProvider": "openrouter",
   "defaultModel": "x-ai/grok-4.5",
-  "defaultThinkingLevel": "high"
+  "defaultThinkingLevel": "high",
+  "modelThinkingLevels": {
+    "sushi/Qwen4-35B-A3B-Sushi-STQ-4bpw": "xhigh"
+  }
 }
