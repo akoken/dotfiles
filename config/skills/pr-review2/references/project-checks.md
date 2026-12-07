@@ -50,7 +50,7 @@ that changed. For AURA `ethos/`, run from `ethos/` with its pinned Node toolchai
 | What to check | Signal |
 |---|---|
 | CI checks pass (from Step 1) | Non-pre-existing required failure → peer blocking branch 6 |
-| Pre-existing test failures - confirm provenance before computing branch 6 by running the same check at the merge-base (SKILL.md decision pipeline, branch 6; review protocol, candidate verification step 4) | Pre-existing failure on main → branch 6 does not match, but a required check failing at head stays an unresolved gate (Review incomplete / NEEDS_REVIEW, cause recorded with the merge-base evidence); unknown provenance stays an unresolved gate |
+| Pre-existing test failures - confirm provenance before computing branch 6 by running the same check at the merge-base (SKILL.md decision pipeline, branch 6; review protocol, candidate verification step 4) | Pre-existing failure on main → branch 6 does not match, but a required check failing at head stays an unresolved gate: run status incomplete, cause recorded with the merge-base evidence. The verdict is Review incomplete / NEEDS_REVIEW only when no verified blocker exists; with one it is Not ready to merge / REQUEST_CHANGES and the run is still incomplete. Unknown provenance stays an unresolved gate |
 | Exported interfaces, types, command surface unchanged or deliberately evolved | Apply branches 1–3 to evidence of an unannounced break |
 | `aura init` / `aura switch` / `aura status` command behavior intact | Reachable diff-introduced regression → peer blocking branch 1 |
 | Skill registration (`skern skill list`) still resolves expected skills | Apply branches 1–2 to a missing skill |

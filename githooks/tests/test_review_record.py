@@ -2280,6 +2280,16 @@ class DocumentedBehaviorTests(HardeningCase):
                                 self.evaluate(module, dict(value, claimed_verdict=claimed))
                     with self.assertRaisesRegex(module.InvalidRecord, 'claimed run status inconsistent'):
                         self.evaluate(module, dict(value, claimed_run_status='complete'))
+                    with_blocker = copy.deepcopy(value)
+                    with_blocker.update(findings=[finding(severity='Critical')], claimed_verdict='REQUEST_CHANGES')
+                    result = self.evaluate(module, with_blocker)
+                    self.assertEqual('REQUEST_CHANGES', result['verdict'])
+                    self.assertEqual(['finding:F1'], result['blockers'])
+                    self.assertEqual(['unresolved check: tests'], result['incomplete_reasons'])
+                    self.assertEqual(('incomplete', ['other']),
+                                     (result['run_status']['state'], result['run_status']['causes']))
+                    with self.assertRaisesRegex(module.InvalidRecord, 'claimed verdict inconsistent'):
+                        self.evaluate(module, dict(with_blocker, claimed_verdict='NEEDS_REVIEW'))
                     introduced = copy.deepcopy(value)
                     introduced['checks'][0]['attribution'] = 'introduced'
                     del introduced['checks'][0]['cause']

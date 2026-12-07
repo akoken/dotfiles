@@ -236,15 +236,16 @@ Re-review follows the protocol: first round full; from round two, qualified Low/
 delta plus affected callers and old blockers. High risk, invalidated evidence, or a baseline
 from a different or unknown reviewer model family requires full review. Three rounds with
 unresolved blockers/churn require human reassessment with an approach reassessment under
-the protocol, never automatic approval. From round three that reassessment also states for
-each remaining blocker whether it meets the bar. Only a branch-1 Minor outside the security
-exemption is tested against materiality rule 1; a Critical blocker, a security or
-trust-boundary defect and every branch 2-6 blocker meet the bar by definition. The
-reassessment recommends converging (approve with the remaining findings as suggestions)
-only when every remaining blocker is such a Minor that fails the bar, for example one that
-a report under an earlier skill version or another reviewer marked blocking. The
-recommendation is addressed to the human reassessment; the verdict line still follows the
-computed blockers.
+the protocol, never automatic approval. In peer mode only, from round three that
+reassessment also states for each remaining blocker whether it meets the bar. Only a
+branch-1 Minor outside the security exemption is tested against materiality rule 1; a
+Critical blocker, a security or trust-boundary defect and every branch 2-6 blocker meet the
+bar by definition. The reassessment recommends converging (approve with the remaining
+findings as suggestions) only when every remaining blocker is such a Minor that fails the
+bar, for example one that a report under an earlier skill version or another reviewer
+marked blocking. The recommendation is addressed to the human reassessment; the verdict
+line still follows the computed blockers. Self mode applies no materiality test and never
+recommends converging: every remaining in-scope Critical/Minor still blocks opening the PR.
 
 ### Issue-bound scope (peer mode, opt-in)
 
@@ -407,9 +408,9 @@ remains, say so first in one plain sentence, for example "Nothing to fix: 0 new 
   legacy left, debt introduced/closed, and net assessment when relevant.
 - Approach reassessment from round three with open blockers: recurring defect classes with
   finding IDs, whether recent fixes patch symptoms of one design choice, at least one
-  alternative approach with its trade-off, and for each remaining blocker whether it meets
-  the bar (Critical, security and branch 2-6 blockers always do), with a recommendation to
-  converge only when none does.
+  alternative approach with its trade-off; in peer mode only, for each remaining blocker
+  whether it meets the bar (Critical, security and branch 2-6 blockers always do), with a
+  recommendation to converge only when none does. A self report never recommends converging.
 
 A clean review names the changed implementation and test/other behavior inspected. An
 inspection row is not a finding and does not increase counts. For incomplete reviews state
