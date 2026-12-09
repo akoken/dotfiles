@@ -13,6 +13,7 @@
   "defaultModel": "x-ai/grok-4.5",
   "defaultThinkingLevel": "high",
   "modelThinkingLevels": {
-    "sushi/Qwen4-35B-A3B-Sushi-STQ-4bpw": "xhigh"
+    "sushi/Qwen4-35B-A3B-Sushi-STQ-4bpw": "xhigh",
+    "strata/qwen4-35b-a3b-ultra": "xhigh"
   }
 }
