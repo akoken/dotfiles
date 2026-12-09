@@ -175,8 +175,16 @@ if.app-id = 'com.mitchellh.ghostty'
 run = 'move-node-to-workspace T'
 
 [[on-window-detected]]
+if.app-id = 'com.superlogical.rex'
+run = 'move-node-to-workspace T'
+
+[[on-window-detected]]
 if.app-id = 'com.apple.Safari'
-run = ['move-node-to-workspace B']
+run = ['move-node-to-workspace C']
+
+[[on-window-detected]]
+if.app-id = 'org.ladybird.Ladybird'
+run = ['move-node-to-workspace C']
 
 [[on-window-detected]]
 if.app-id = 'app.zen-browser.zen'
@@ -184,10 +192,10 @@ run = ['move-node-to-workspace E']
 
 [[on-window-detected]]
 if.app-id = 'app.brave.Browser'
-run = ['move-node-to-workspace C']
+run = ['move-node-to-workspace B']
 
 [[on-window-detected]]
-if.app-id = 'com.apple.Music'
+if.app-id = 'com.spotify.client'
 run = ['move-node-to-workspace B']
 
 ## Chat apps
@@ -207,19 +215,11 @@ run = 'move-node-to-workspace P'
 ## Development
 
 [[on-window-detected]]
-if.app-id = 'com.jetbrains.rustrover'
-run = 'move-node-to-workspace D'
-
-[[on-window-detected]]
-if.app-id = 'com.jetbrains.rider'
+if.app-id = 'com.openai.codex'
 run = 'move-node-to-workspace D'
 
 [[on-window-detected]]
 if.app-id = 'com.microsoft.VSCode'
-run = 'move-node-to-workspace D'
-
-[[on-window-detected]]
-if.app-id = 'com.todesktop.230313mzl4w4u92'
 run = 'move-node-to-workspace D'
 
 ## Floaters
