@@ -1,11 +1,11 @@
 # Communication
-- Reply in Turkish. Code,commit messages,identifiers:English.
+- Reply in Turkish. Code,commit messages,identifiers:English. Fixed phrases a project mandates verbatim stay as written.
 - Never use the em dash "—".Use plain dash "-" instead.
 
 # General Rules
 - When making technical decisions,do not give much weight to development cost.Instead,prefer quality,simplicity,robustness,scalability,and long term maintainability.
 - When doing bug fixes, always start with reproducing the bug in an E2E setting as closely aligned with how an end user would experience it as possible.This makes sure you find the real problem so your fix will actually solve it.
-- Apply that same high standard to engineering excellence: lint, test failures, and test flakiness.If you see one,even if it is not caused by what you are working on right now,still get it fixed.
+- Apply that same high standard to engineering excellence: lint, test failures, and test flakiness.If you see one,even if it is not caused by what you are working on right now,still get it fixed, unless the task's brief limits scope; then record it as follow-up.
 - Don't bother running full test suites; that'll be handled in CI. Try to minimize CPU-consuming efforts to the bare minimum, as we'll likely have many operations happening concurrently.
 - Be empirical: never assumptions, only evidence. Before stating a claim (a bug, a cause, a fix that works, a behaviour, a number), observe it yourself: run the command, test or reproduction, or read the exact source line, and cite that output. If you could not observe it, say "not verified" instead of asserting it.
 - Never add comments to code you write, in any project.
