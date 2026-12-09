@@ -71,9 +71,28 @@ done
 printf '%s' "$out"
 
 # preserve the caveman plugin badge (if active) alongside the status line
-CAVEMAN_SCRIPT="$HOME/.claude/hooks/caveman-statusline.sh"
-if [ -f "$CAVEMAN_SCRIPT" ]; then
+CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+PLUGINS_JSON="$CLAUDE_DIR/plugins/installed_plugins.json"
+project_dir=$(printf '%s' "$input" | jq -r '.workspace.project_dir // .workspace.current_dir // empty')
+settings_files=()
+[ -f "$CLAUDE_DIR/settings.json" ] && settings_files+=("$CLAUDE_DIR/settings.json")
+if [ -n "$project_dir" ]; then
+  [ -f "$project_dir/.claude/settings.json" ] && settings_files+=("$project_dir/.claude/settings.json")
+  [ -f "$project_dir/.claude/settings.local.json" ] && settings_files+=("$project_dir/.claude/settings.local.json")
+fi
+CAVEMAN_SCRIPT=""
+caveman_enabled=false
+if [ "${#settings_files[@]}" -gt 0 ]; then
+  caveman_enabled=$(jq -rs '[.[] | (.enabledPlugins // {})["caveman@caveman"] | select(. != null)] | last // false' "${settings_files[@]}" 2>/dev/null)
+fi
+if [ "$caveman_enabled" = "true" ] && [ -f "$PLUGINS_JSON" ]; then
+  caveman_root=$(jq -r '.plugins["caveman@caveman"][0].installPath // empty' "$PLUGINS_JSON" 2>/dev/null)
+  [ -n "$caveman_root" ] && CAVEMAN_SCRIPT="$caveman_root/src/hooks/caveman-statusline.sh"
+fi
+if [ -n "$CAVEMAN_SCRIPT" ] && [ -f "$CAVEMAN_SCRIPT" ]; then
   # hide the cached savings suffix; it only refreshes on /caveman-stats
-  caveman_out=$(CAVEMAN_STATUSLINE_SAVINGS=0 bash "$CAVEMAN_SCRIPT" 2>/dev/null)
+  caveman_out=$(printf '%s' "$input" | CAVEMAN_STATUSLINE_SAVINGS=0 bash "$CAVEMAN_SCRIPT" 2>/dev/null)
   [ -n "$caveman_out" ] && printf '  %s' "$caveman_out"
 fi
+
+exit 0
