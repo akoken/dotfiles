@@ -1,0 +1,331 @@
+#!/usr/bin/env python3
+import datetime
+import calendar
+import json
+import os
+import pwd
+import re
+import sys
+import time
+
+FILE_TOOLS = {"Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path"}
+TMP_PREFIXES = ("/tmp/", "/private/tmp/", "/var/folders/", "/private/var/folders/")
+BT = chr(96)
+GRANT_LINE = re.compile(r"^FM-GRANT v1 ([^ ]+) ([^ ]+) ([^ ].*)$")
+GRANT_TIME = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+GRANT_BAD_CHAR = re.compile("[\x00-\x1f\x7f-\x9f   -‏\u2028-  -⁯　﻿]")
+GRANT_OPS = ("create", "modify", "delete")
+OUTLAST_KINDS = ("path", "process", "service", "package", "other")
+TASK_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+GRANT_RECORD = re.compile(r"^data/([^/]+)/(?:brief|launch-brief)\.md$")
+PROJECT_AGENT_CONFIG = re.compile(
+    r"(?:^|/)(?:\.claude/settings(?:\.local)?\.json$|\.claude/hooks(?:/|$)|\.mcp\.json$|\.codex/(?:config\.toml|hooks\.json)$|"
+    r"\.codex/rules(?:/|$)|\.cursor/(?:hooks\.json|cli-config\.json)$|\.gemini/settings\.json$|\.git/hooks(?:/|$))")
+USER_CLAUDE_CONFIG = re.compile(r"^\.claude/(?:settings[^/]*\.json$|hooks(?:/|$)|claude\.md$|keybindings\.json$|agents(?:/|$)|commands(?:/|$)|skills(?:/|$)|plugins(?:/|$))")
+USER_CODEX_CONFIG = re.compile(r"^\.codex[^/]*/(?:config\.toml$|hooks\.json$|agents\.md$|rules(?:/|$)|skills(?:/|$)|agents(?:/|$))")
+SHELL_RC = re.compile(r"^(?:\.zshrc|\.zshenv|\.zprofile|\.zlogin|\.zlogout|\.bashrc|\.bash_profile|\.bash_login|\.profile|\.config/fish(?:/|$))")
+FM_SPAWN_GUARD = re.compile(r"^state/[^/]+\.(?:git-hooks(?:/|$)|push-guard$|claude-settings\.json$)")
+TASKTMP_GUARD = re.compile(r"^/(?:private/)?tmp/fm-[^/]+/code-mode-settings\.json$")
+
+
+class Refuse(Exception):
+    pass
+
+
+def canon(p):
+    p = os.path.normpath(p)
+    if p.startswith("//"):
+        p = "/" + p.lstrip("/")
+    for a, b in (("/private/tmp", "/tmp"), ("/private/var", "/var")):
+        if p == a or p.startswith(a + "/"):
+            p = b + p[len(a):]
+    return p
+
+
+def fold(p):
+    return p.casefold()
+
+
+def under(p, root):
+    root = root.rstrip("/") or "/"
+    return p == root or p.startswith(root + "/") or root == "/"
+
+
+def is_tmp(p, prefixes):
+    q = p.rstrip("/") + "/"
+    return any(q.startswith(fold(t)) for t in prefixes)
+
+
+def valid_abs(p):
+    if not p.startswith("/") or any(c in p for c in "$*?~" + BT):
+        return False
+    return all(c not in ("", ".", "..") for c in p.split("/")[1:])
+
+
+def grant_time(eff):
+    if not GRANT_TIME.match(eff):
+        return None
+    try:
+        moment = datetime.datetime.strptime(eff, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return None
+    return calendar.timegm(moment.timetuple())
+
+
+def parse_grant_line(line):
+    if GRANT_BAD_CHAR.search(line):
+        return None
+    m = GRANT_LINE.match(line)
+    if not m:
+        return None
+    eff, gtype, rest = m.group(1), m.group(2), m.group(3)
+    if eff == "dispatch":
+        eff_ts = None
+    else:
+        eff_ts = grant_time(eff)
+        if eff_ts is None:
+            return None
+    g = {"type": gtype, "effective": eff, "effective_ts": eff_ts}
+    head, sep, tail = rest.partition(" ")
+    if gtype == "outside-write":
+        if not valid_abs(rest):
+            return None
+        g["path"] = canon(rest)
+    elif gtype == "agent-config":
+        if not sep or head not in GRANT_OPS or not valid_abs(tail):
+            return None
+        g["op"] = head
+        g["path"] = canon(tail)
+    elif gtype == "outlast":
+        if not sep or head not in OUTLAST_KINDS or not tail or tail.startswith(" "):
+            return None
+        if head == "path" and not valid_abs(tail):
+            return None
+        g["kind"] = head
+        g["target"] = tail
+    else:
+        return None
+    return g
+
+
+def parse_grants(text):
+    grants, invalid = [], 0
+    segments = (text or "").split("\n")
+    last = len(segments) - 1
+    for i, raw in enumerate(segments):
+        line = raw[:-1] if i < last and raw.endswith("\r") else raw
+        if not line.startswith("FM-GRANT"):
+            continue
+        g = parse_grant_line(line.rstrip(" \t"))
+        if g is None:
+            invalid += 1
+            continue
+        grants.append(g)
+    return grants, invalid
+
+
+def grant_effective(g, now):
+    if g["effective"] == "dispatch":
+        return True
+    return g["effective_ts"] is not None and g["effective_ts"] <= now
+
+
+def read_brief(home, task):
+    for name in ("brief.md", "launch-brief.md"):
+        path = os.path.join(home, "data", task, name)
+        try:
+            os.lstat(path)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return None, "the brief at $FM_HOME/data/$FM_TASK_ID/%s cannot be read" % name
+        try:
+            if os.path.islink(path) or not os.path.isfile(path):
+                return None, "the brief at $FM_HOME/data/$FM_TASK_ID/%s is not a regular file" % name
+            with open(path, "r", encoding="utf-8", errors="replace", newline="") as fh:
+                return fh.read(), None
+        except OSError:
+            return None, "the brief at $FM_HOME/data/$FM_TASK_ID/%s cannot be read" % name
+    return None, "no brief exists at $FM_HOME/data/$FM_TASK_ID/brief.md or launch-brief.md"
+
+
+def real_identity(p):
+    try:
+        return canon(os.path.realpath(p))
+    except (OSError, ValueError):
+        return None
+
+
+def real_parent(p):
+    head, base = os.path.split(p)
+    if not head or not base:
+        return p
+    return os.path.join(real_identity(head) or canon(head), base)
+
+
+def absolute_or_none(value):
+    if isinstance(value, str) and value.startswith("/"):
+        return canon(value)
+    return None
+
+
+def user_home_of(environ):
+    home = absolute_or_none(environ.get("HOME"))
+    if home is not None:
+        return home
+    try:
+        return absolute_or_none(pwd.getpwuid(os.getuid()).pw_dir)
+    except (KeyError, OSError):
+        return None
+
+
+def classify(p, user_home, home, task, tmp_prefixes):
+    fp = fold(p)
+    fh = fold(home) if home else None
+    if fh is not None and under(fp, fh) and fp != fh:
+        rest = fp[len(fh) + 1:]
+        if GRANT_RECORD.match(rest):
+            return "grant-record"
+        if FM_SPAWN_GUARD.match(rest):
+            return "fm-spawn-guard"
+    if TASKTMP_GUARD.match(fp):
+        return "fm-spawn-guard"
+    fu = fold(user_home) if user_home else None
+    if fu is not None and under(fp, fu) and fp != fu:
+        rest = fp[len(fu) + 1:]
+        if USER_CLAUDE_CONFIG.match(rest) or rest == ".claude.json":
+            return "claude-user-config"
+        if USER_CODEX_CONFIG.match(rest):
+            return "codex-user-config"
+        if SHELL_RC.match(rest):
+            return "shell-rc"
+        if rest in ("agents.md", "claude.md"):
+            return "global-agents-md"
+        if rest.startswith("library/launchagents"):
+            return "launchd"
+    if fp.startswith("/library/launch"):
+        return "launchd"
+    if is_tmp(fp, tmp_prefixes):
+        return None
+    if fh is not None and task is not None:
+        own = fold("%s/data/%s" % (home, task))
+        if under(fp, own):
+            return None
+    if PROJECT_AGENT_CONFIG.search(fp):
+        return "repo-agent-config"
+    return None
+
+
+def operations(tool, p):
+    if tool != "Write":
+        return ("modify",)
+    try:
+        os.stat(p)
+    except (FileNotFoundError, NotADirectoryError):
+        return ("create",)
+    except OSError:
+        return ("create", "modify")
+    return ("modify",)
+
+
+def target_path(payload, user_home):
+    tool_input = payload.get("tool_input")
+    raw = tool_input.get(FILE_TOOLS[payload["tool_name"]]) if isinstance(tool_input, dict) else None
+    if not isinstance(raw, str) or raw == "" or "\x00" in raw:
+        raise Refuse("the hook input names no usable file path, so the write was not inspected")
+    if (raw == "~" or raw.startswith("~/")) and user_home:
+        raw = user_home + raw[1:]
+    if not raw.startswith("/"):
+        cwd = payload.get("cwd")
+        if not isinstance(cwd, str) or not cwd.startswith("/"):
+            raise Refuse("the file path is relative and the hook input has no absolute cwd, so the write was not inspected")
+        raw = os.path.join(cwd, raw)
+    return raw, canon(raw)
+
+
+def missing_lines(path, cls, ops, grants, now):
+    if cls is None:
+        return []
+    if cls == "grant-record":
+        raise Refuse(
+            "rule grant-record: %s is a task grant record (brief.md or launch-brief.md under $FM_HOME/data/); "
+            "no grant line covers it and file-tool writes to it are always refused" % path)
+    missing = []
+    for op in ops:
+        matching = [g for g in grants if g["type"] == "agent-config" and g["path"] == path and g["op"] == op]
+        if not any(grant_effective(g, now) for g in matching):
+            missing.append((cls, op, path, bool(matching)))
+    return missing
+
+
+def evaluate(payload, environ, now, tmp_prefixes=TMP_PREFIXES):
+    if not isinstance(payload, dict) or payload.get("tool_name") not in FILE_TOOLS:
+        return None
+    user_home = user_home_of(environ)
+    home = absolute_or_none(environ.get("FM_HOME"))
+    task = environ.get("FM_TASK_ID", "")
+    task = task if TASK_ID.match(task) else None
+    raw, p = target_path(payload, user_home)
+    rp = real_identity(raw)
+    if rp is None:
+        raise Refuse("the real path of the file cannot be resolved, so the write was not inspected")
+    ops = operations(payload["tool_name"], raw)
+    if home is None:
+        grants, why = [], "FM_HOME is not set to an absolute path, so the task brief cannot be located"
+    elif task is None:
+        grants, why = [], "FM_TASK_ID is not a valid task id, so the task brief cannot be located"
+    else:
+        text, why = read_brief(home, task)
+        grants = parse_grants(text)[0] if text is not None else []
+    missing = missing_lines(p, classify(p, user_home, home, task, tmp_prefixes), ops, grants, now)
+    if rp != p:
+        real_user_home = real_identity(user_home) if user_home else None
+        real_home = real_identity(home) if home else None
+        real_grants = [dict(g, path=real_parent(g["path"])) if "path" in g else g for g in grants]
+        cls = classify(rp, real_user_home, real_home, task, tmp_prefixes)
+        missing += missing_lines(rp, cls, ops, real_grants, now)
+    if not missing:
+        return None
+    parts = []
+    for cls, op, path, later in missing:
+        note = " (a line for it exists but its effective time is later than now)" if later else ""
+        parts.append("%s is active agent configuration (%s)%s; ask for the line %s" % (
+            path, cls, note, "%sFM-GRANT v1 <dispatch or UTC time> agent-config %s %s%s" % (BT, op, path, BT)))
+    reason = "rule agent-config (FM-GRANT v1, decision 1c): " + "; ".join(parts)
+    if why:
+        reason += "; no grant applies because " + why
+    return reason + (". Append needs-decision [key=grant-<slug>] to your status file naming that line and wait; "
+                     "do not write the file another way")
+
+
+def decision(reason):
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": "agent-config-guard: " + reason,
+        }
+    }
+
+
+def main():
+    if "FM_TASK_ID" not in os.environ:
+        return 0
+    try:
+        payload = json.load(sys.stdin)
+    except (ValueError, UnicodeDecodeError):
+        json.dump(decision("could not parse the hook input, so the write was not inspected"), sys.stdout)
+        return 0
+    try:
+        reason = evaluate(payload, os.environ, time.time())
+    except Refuse as refused:
+        reason = str(refused)
+    except Exception as error:
+        reason = "internal error (%s), write not inspected" % type(error).__name__
+    if reason:
+        json.dump(decision(reason), sys.stdout)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

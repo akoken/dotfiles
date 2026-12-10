@@ -16,6 +16,7 @@ Personal dotfiles for my macOS development environment.
 - [Codex Configuration](#codex-configuration)
 - [Agent Keys](#agent-keys)
 - [Agent Secret Hygiene (partial)](#agent-secret-hygiene-partial)
+- [Agent Config Guard (worker sessions)](#agent-config-guard-worker-sessions)
 - [ZSH Configuration](#zsh-configuration)
 - [Neovim](#neovim)
 - [Tmux](#tmux)
@@ -531,6 +532,70 @@ What this does **not** solve:
 - `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` is intentionally not set: on Claude Code
   2.1.319 it forces the permission mode to `default` (bypass is ignored), and
   it cannot remove keys that shell startup files export again.
+
+## Agent Config Guard (worker sessions)
+
+`bin/agent-config-guard` is a Claude Code PreToolUse hook on the file tools
+(`Write`, `Edit`, `MultiEdit`, `NotebookEdit`). It acts only in firstmate
+worker sessions, where `FM_TASK_ID` is set; in every other session it exits
+without output and changes nothing. It enforces decision 1c of the firstmate
+permission rules: writing an active agent configuration file needs an
+explicit grant line for that exact file and operation, even inside the
+worker's own worktree and even when git tracks the file.
+
+What it refuses in a worker session:
+
+- A write whose path, or whose real path with symlinks resolved, is active
+  agent configuration, unless the task brief holds a matching grant line.
+  The classes are those of firstmate's agent-conduct report: Claude, Codex,
+  Cursor and Gemini settings, hooks, MCP and rules files in any repository
+  (`.claude/settings.json`, `.claude/settings.local.json`, `.claude/hooks/`,
+  `.mcp.json`, `.codex/config.toml`, `.codex/hooks.json`, `.codex/rules/`,
+  `.cursor/hooks.json`, `.cursor/cli-config.json`, `.gemini/settings.json`),
+  `.git/hooks/`, user-level files under `~/.claude` (settings, hooks,
+  `CLAUDE.md`, agents, commands, skills, plugins, keybindings) and
+  `~/.claude.json`, under any `~/.codex*` (`config.toml`, `hooks.json`,
+  `AGENTS.md`, rules, skills, agents), `~/AGENTS.md`, `~/CLAUDE.md`, shell
+  rc files, LaunchAgents, and firstmate's per-task guard files. Copies under
+  temporary directories and inside the task's own data directory are
+  scratch and pass. Paths are compared case-insensitively, because the
+  default macOS file system treats `.Claude/Settings.json` as the same file.
+- Any write to a task grant record (`$FM_HOME/data/<task>/brief.md` or
+  `launch-brief.md`). No grant line covers these.
+
+Where grants come from: `$FM_HOME/data/$FM_TASK_ID/brief.md`, or
+`launch-brief.md` only when `brief.md` does not exist. A missing brief, a
+`brief.md` that is not a readable regular file, an unset `FM_HOME` or an
+invalid `FM_TASK_ID` means no grant, so every matching write is refused.
+Only fixed-form lines count; prose permission does not. A grant line starts
+in column 0 and names one file and one operation:
+
+    FM-GRANT v1 dispatch agent-config modify /Users/me/repo/.claude/settings.json
+    FM-GRANT v1 2026-12-11T09:30:00Z agent-config create /Users/me/repo/.mcp.json
+
+The operation is `create` for a `Write` to a file that does not exist yet
+and `modify` for a `Write` over an existing file, an `Edit`, a `MultiEdit`
+or a `NotebookEdit`. A timestamped line covers only calls at or after that
+UTC second. A line that breaks the grammar (two spaces, an unknown operation,
+a relative or non-normal path, an impossible date) grants nothing. The parser
+is a self-contained port of `parse_grants()` from firstmate's agent-conduct
+tool and is checked against the same conformance rows. Both the written path
+and its real path must be covered, each by a line naming that path: a grant
+for a symlink does not cover its target. The deny message names the rule and
+the exact line to ask for, and never quotes file content.
+
+What it does not cover: writes made through a shell (`Bash`, scripts,
+interpreters), Codex sessions (decision 1b leaves Codex to detection by the
+weekly conduct report), hard links, and a write to the file a user-level
+symlink points at, for example this repo's `config/claude/settings.json` in
+the checkout that `~/.claude/settings.json` links to: that path is not in
+the class list. It is a guard against accidental and careless edits, not a
+security boundary against a hostile process.
+
+Activation: `install.sh link` links `bin/` to `~/bin` and
+`config/claude/settings.json` registers the hook. Tests:
+`python3 -B -m unittest discover -s tests -p 'test_agent_config_guard.py'`
+(synthetic `HOME` and `FM_HOME` in a temporary directory, never the real ones).
 
 ## ZSH Configuration
 
