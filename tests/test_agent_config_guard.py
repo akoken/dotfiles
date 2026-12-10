@@ -306,9 +306,30 @@ class Symlinks(GuardCase):
         reason = self.assertDenied(self.verdict(payload(link, "Edit")))
         self.assertIn("agent-config modify " + active, reason)
         self.sb.brief("FM-GRANT v1 dispatch agent-config modify " + link)
-        self.assertDenied(self.verdict(payload(link, "Edit")))
+        reason = self.assertDenied(self.verdict(payload(link, "Edit")))
+        self.assertIn("agent-config modify " + active, reason)
         self.sb.brief("FM-GRANT v1 dispatch agent-config modify " + active)
+        reason = self.assertDenied(self.verdict(payload(link, "Edit")))
+        self.assertIn("agent-config modify " + link, reason)
+        self.sb.brief("FM-GRANT v1 dispatch agent-config modify " + active,
+                      "FM-GRANT v1 dispatch agent-config modify " + link)
         self.assertAllowed(self.verdict(payload(link, "Edit")))
+
+    def test_link_to_an_active_file_needs_both_lines_end_to_end(self):
+        active = self.sb.touch(self.sb.home + "/.zshrc")
+        link = self.sb.wt + "/rc.txt"
+        os.symlink(active, link)
+        self.sb.brief("FM-GRANT v1 dispatch agent-config modify " + active)
+        self.assertDenied(run_guard(payload(link, "Write"), self.sb.environ()))
+        self.sb.brief("FM-GRANT v1 dispatch agent-config modify " + active,
+                      "FM-GRANT v1 dispatch agent-config modify " + link)
+        self.assertIsNone(run_guard(payload(link, "Write"), self.sb.environ()))
+
+    def test_ordinary_link_to_an_ordinary_file_is_allowed(self):
+        target = self.sb.touch(self.sb.wt + "/real.md")
+        os.symlink(target, self.sb.wt + "/alias.md")
+        self.sb.brief()
+        self.assertAllowed(self.verdict(payload(self.sb.wt + "/alias.md", "Edit")))
 
     def test_link_named_like_config_needs_both_lines(self):
         active = self.sb.touch(self.sb.home + "/.claude/settings.json")
@@ -326,12 +347,75 @@ class Symlinks(GuardCase):
         os.symlink(self.sb.home + "/.claude", self.sb.wt + "/cfg")
         self.sb.brief()
         self.assertDenied(self.verdict(payload(self.sb.wt + "/cfg/settings.json")))
+        for named in (self.sb.home + "/.claude/settings.json", self.sb.wt + "/cfg/settings.json"):
+            with self.subTest(named=named):
+                self.sb.brief("FM-GRANT v1 dispatch agent-config create " + named)
+                self.assertAllowed(self.verdict(payload(self.sb.wt + "/cfg/settings.json")))
 
     def test_dot_dot_through_a_symlink_is_judged_by_both_paths(self):
         os.makedirs(self.sb.home + "/.claude/deep")
         os.symlink(self.sb.home + "/.claude/deep", self.sb.wt + "/d")
         self.sb.brief()
         self.assertDenied(self.verdict(payload(self.sb.wt + "/d/../settings.json")))
+
+
+class CanonicalRoots(GuardCase):
+    def test_symlinked_home_still_classifies_real_user_paths(self):
+        link_home = self.sb.root + "/home-link"
+        os.symlink(self.sb.home, link_home)
+        env = self.sb.environ(HOME=link_home)
+        self.sb.brief()
+        for rel in (".claude/settings.json", ".zshrc", "AGENTS.md", "Library/LaunchAgents/x.plist"):
+            for base in (self.sb.home, link_home):
+                with self.subTest(path=base + "/" + rel):
+                    self.assertDenied(self.verdict(payload(base + "/" + rel), env=env))
+        self.assertDenied(run_guard(payload(self.sb.home + "/.claude/settings.json"), env))
+
+    def test_symlinked_fm_home_still_classifies_briefs_and_guards(self):
+        link_fm = self.sb.root + "/fm-link"
+        os.symlink(self.sb.fm_home, link_fm)
+        self.sb.brief()
+        for env_home in (link_fm, self.sb.fm_home):
+            env = self.sb.environ(FM_HOME=env_home)
+            for base in (self.sb.fm_home, link_fm):
+                for rel in ("data/%s/brief.md" % TASK, "data/other/launch-brief.md"):
+                    with self.subTest(env=env_home, path=base + "/" + rel):
+                        reason = self.assertDenied(self.verdict(payload(base + "/" + rel, "Edit"), env=env))
+                        self.assertIn("rule grant-record", reason)
+                with self.subTest(env=env_home, path=base + "/state/x.push-guard"):
+                    self.assertDenied(self.verdict(payload(base + "/state/%s.push-guard" % TASK), env=env))
+        self.assertIn("rule grant-record", run_guard(payload(self.sb.data + "/brief.md", "Edit"), self.sb.environ(FM_HOME=link_fm)))
+
+    def test_grants_still_apply_through_a_symlinked_fm_home(self):
+        link_fm = self.sb.root + "/fm-link"
+        os.symlink(self.sb.fm_home, link_fm)
+        target = self.sb.wt + "/.mcp.json"
+        self.sb.brief("FM-GRANT v1 dispatch agent-config create " + target)
+        self.assertAllowed(self.verdict(payload(target), env=self.sb.environ(FM_HOME=link_fm)))
+
+
+class ScratchExceptions(GuardCase):
+    def test_real_task_data_directory_is_scratch(self):
+        self.sb.brief()
+        self.assertAllowed(self.verdict(payload(self.sb.data + "/.claude/settings.json")))
+        self.assertAllowed(self.verdict(payload(self.sb.data + "/sub/.git/hooks/pre-commit")))
+
+    def test_case_only_different_sibling_of_the_data_directory_is_not_scratch(self):
+        self.sb.brief()
+        sibling = os.path.join(self.sb.fm_home, "data", TASK.upper())
+        os.makedirs(sibling, exist_ok=True)
+        for rel in ("/.claude/settings.json", "/.mcp.json"):
+            with self.subTest(path=sibling + rel):
+                self.assertDenied(self.verdict(payload(sibling + rel)))
+
+    def test_other_tasks_data_directory_is_not_scratch(self):
+        self.sb.brief()
+        self.assertDenied(self.verdict(payload(self.sb.fm_home + "/data/other/.claude/settings.json")))
+
+    def test_case_variant_of_a_temporary_prefix_is_not_scratch(self):
+        self.sb.brief()
+        self.assertAllowed(self.verdict(payload("/tmp/x/.claude/settings.json"), tmp_prefixes=guard.TMP_PREFIXES))
+        self.assertDenied(self.verdict(payload("/TMP/x/.claude/settings.json"), tmp_prefixes=guard.TMP_PREFIXES))
 
 
 class GrantRecords(GuardCase):
@@ -384,6 +468,21 @@ class BriefLocation(GuardCase):
         os.remove(os.path.join(self.sb.data, "brief.md"))
         os.mkdir(os.path.join(self.sb.data, "brief.md"))
         self.assertDenied(self.verdict(payload(self.target)))
+
+    def test_fm_home_unset_still_protects_briefs_and_guards(self):
+        self.sb.brief()
+        for fm_home in (None, "relative/fm", ""):
+            env = self.sb.environ(FM_HOME=fm_home)
+            for path, rule in ((self.sb.data + "/brief.md", "rule grant-record"),
+                               (self.sb.data + "/launch-brief.md", "rule grant-record"),
+                               (self.sb.fm_home + "/data/other/brief.md", "rule grant-record"),
+                               (self.sb.fm_home + "/state/%s.push-guard" % TASK, "fm-spawn-guard"),
+                               (self.sb.fm_home + "/state/%s.git-hooks/pre-push" % TASK, "fm-spawn-guard"),
+                               (self.sb.fm_home + "/state/%s.claude-settings.json" % TASK, "fm-spawn-guard")):
+                with self.subTest(fm_home=fm_home, path=path):
+                    self.assertIn(rule, self.assertDenied(self.verdict(payload(path, "Edit"), env=env)))
+        reason = run_guard(payload(self.sb.data + "/brief.md", "Edit"), self.sb.environ(FM_HOME=None))
+        self.assertIn("rule grant-record", self.assertDenied(reason))
 
     def test_fm_home_unset_denies_matching_writes(self):
         self.sb.brief(self.line)

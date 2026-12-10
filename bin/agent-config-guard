@@ -25,6 +25,8 @@ USER_CLAUDE_CONFIG = re.compile(r"^\.claude/(?:settings[^/]*\.json$|hooks(?:/|$)
 USER_CODEX_CONFIG = re.compile(r"^\.codex[^/]*/(?:config\.toml$|hooks\.json$|agents\.md$|rules(?:/|$)|skills(?:/|$)|agents(?:/|$))")
 SHELL_RC = re.compile(r"^(?:\.zshrc|\.zshenv|\.zprofile|\.zlogin|\.zlogout|\.bashrc|\.bash_profile|\.bash_login|\.profile|\.config/fish(?:/|$))")
 FM_SPAWN_GUARD = re.compile(r"^state/[^/]+\.(?:git-hooks(?:/|$)|push-guard$|claude-settings\.json$)")
+ANY_GRANT_RECORD = re.compile(r"(?:^|/)data/[^/]+/(?:brief|launch-brief)\.md$")
+ANY_FM_SPAWN_GUARD = re.compile(r"(?:^|/)state/[^/]+\.(?:git-hooks(?:/|$)|push-guard$|claude-settings\.json$)")
 TASKTMP_GUARD = re.compile(r"^/(?:private/)?tmp/fm-[^/]+/code-mode-settings\.json$")
 
 
@@ -53,7 +55,7 @@ def under(p, root):
 
 def is_tmp(p, prefixes):
     q = p.rstrip("/") + "/"
-    return any(q.startswith(fold(t)) for t in prefixes)
+    return any(q.startswith(t) for t in prefixes)
 
 
 def valid_abs(p):
@@ -158,8 +160,8 @@ def real_identity(p):
 
 def real_parent(p):
     head, base = os.path.split(p)
-    if not head or not base:
-        return p
+    if not head or base in ("", ".", ".."):
+        return real_identity(p) or canon(p)
     return os.path.join(real_identity(head) or canon(head), base)
 
 
@@ -169,54 +171,69 @@ def absolute_or_none(value):
     return None
 
 
-def user_home_of(environ):
-    home = absolute_or_none(environ.get("HOME"))
-    if home is not None:
-        return home
+def with_real(paths):
+    out = []
+    for p in paths:
+        if p is None:
+            continue
+        for q in (p, real_identity(p)):
+            if q is not None and q not in out:
+                out.append(q)
+    return out
+
+
+def user_homes_of(environ):
+    homes = [absolute_or_none(environ.get("HOME"))]
     try:
-        return absolute_or_none(pwd.getpwuid(os.getuid()).pw_dir)
+        homes.append(absolute_or_none(pwd.getpwuid(os.getuid()).pw_dir))
     except (KeyError, OSError):
-        return None
+        pass
+    return with_real(homes)
 
 
-def classify(p, user_home, home, task, tmp_prefixes):
+def classify(p, user_homes, homes, real_data, tmp_prefixes):
     fp = fold(p)
-    fh = fold(home) if home else None
-    if fh is not None and under(fp, fh) and fp != fh:
-        rest = fp[len(fh) + 1:]
-        if GRANT_RECORD.match(rest):
+    for home in homes:
+        fh = fold(home)
+        if under(fp, fh) and fp != fh:
+            rest = fp[len(fh) + 1:]
+            if GRANT_RECORD.match(rest):
+                return "grant-record"
+            if FM_SPAWN_GUARD.match(rest):
+                return "fm-spawn-guard"
+    if not homes:
+        if ANY_GRANT_RECORD.search(fp):
             return "grant-record"
-        if FM_SPAWN_GUARD.match(rest):
+        if ANY_FM_SPAWN_GUARD.search(fp):
             return "fm-spawn-guard"
     if TASKTMP_GUARD.match(fp):
         return "fm-spawn-guard"
-    fu = fold(user_home) if user_home else None
-    if fu is not None and under(fp, fu) and fp != fu:
-        rest = fp[len(fu) + 1:]
-        if USER_CLAUDE_CONFIG.match(rest) or rest == ".claude.json":
-            return "claude-user-config"
-        if USER_CODEX_CONFIG.match(rest):
-            return "codex-user-config"
-        if SHELL_RC.match(rest):
-            return "shell-rc"
-        if rest in ("agents.md", "claude.md"):
-            return "global-agents-md"
-        if rest.startswith("library/launchagents"):
-            return "launchd"
+    for user_home in user_homes:
+        fu = fold(user_home)
+        if under(fp, fu) and fp != fu:
+            rest = fp[len(fu) + 1:]
+            if USER_CLAUDE_CONFIG.match(rest) or rest == ".claude.json":
+                return "claude-user-config"
+            if USER_CODEX_CONFIG.match(rest):
+                return "codex-user-config"
+            if SHELL_RC.match(rest):
+                return "shell-rc"
+            if rest in ("agents.md", "claude.md"):
+                return "global-agents-md"
+            if rest.startswith("library/launchagents"):
+                return "launchd"
     if fp.startswith("/library/launch"):
         return "launchd"
-    if is_tmp(fp, tmp_prefixes):
+    if is_tmp(p, tmp_prefixes):
         return None
-    if fh is not None and task is not None:
-        own = fold("%s/data/%s" % (home, task))
-        if under(fp, own):
-            return None
+    if real_data is not None and under(p, real_data):
+        return None
     if PROJECT_AGENT_CONFIG.search(fp):
         return "repo-agent-config"
     return None
 
 
-def operations(tool, p):
+def ops_for(tool, p):
     if tool != "Write":
         return ("modify",)
     try:
@@ -243,33 +260,32 @@ def target_path(payload, user_home):
     return raw, canon(raw)
 
 
-def missing_lines(path, cls, ops, grants, now):
-    if cls is None:
-        return []
-    if cls == "grant-record":
-        raise Refuse(
-            "rule grant-record: %s is a task grant record (brief.md or launch-brief.md under $FM_HOME/data/); "
-            "no grant line covers it and file-tool writes to it are always refused" % path)
-    missing = []
-    for op in ops:
-        matching = [g for g in grants if g["type"] == "agent-config" and g["path"] == path and g["op"] == op]
-        if not any(grant_effective(g, now) for g in matching):
-            missing.append((cls, op, path, bool(matching)))
-    return missing
-
-
 def evaluate(payload, environ, now, tmp_prefixes=TMP_PREFIXES):
     if not isinstance(payload, dict) or payload.get("tool_name") not in FILE_TOOLS:
         return None
-    user_home = user_home_of(environ)
+    written_home = absolute_or_none(environ.get("HOME"))
+    user_homes = user_homes_of(environ)
     home = absolute_or_none(environ.get("FM_HOME"))
+    homes = with_real([home])
     task = environ.get("FM_TASK_ID", "")
     task = task if TASK_ID.match(task) else None
-    raw, p = target_path(payload, user_home)
+    raw, p = target_path(payload, written_home or (user_homes[0] if user_homes else None))
     rp = real_identity(raw)
     if rp is None:
         raise Refuse("the real path of the file cannot be resolved, so the write was not inspected")
-    ops = operations(payload["tool_name"], raw)
+    entry = real_parent(raw)
+    real_data = real_identity(os.path.join(home, "data", task)) if home is not None and task is not None else None
+    classes = []
+    for path in (p, entry, rp):
+        cls = classify(path, user_homes, homes, real_data, tmp_prefixes)
+        if cls == "grant-record":
+            raise Refuse(
+                "rule grant-record: %s is a task grant record (brief.md or launch-brief.md under $FM_HOME/data/); "
+                "no grant line covers it and file-tool writes to it are always refused" % path)
+        if cls is not None and cls not in classes:
+            classes.append(cls)
+    if not classes:
+        return None
     if home is None:
         grants, why = [], "FM_HOME is not set to an absolute path, so the task brief cannot be located"
     elif task is None:
@@ -277,24 +293,28 @@ def evaluate(payload, environ, now, tmp_prefixes=TMP_PREFIXES):
     else:
         text, why = read_brief(home, task)
         grants = parse_grants(text)[0] if text is not None else []
-    missing = missing_lines(p, classify(p, user_home, home, task, tmp_prefixes), ops, grants, now)
-    if rp != p:
-        real_user_home = real_identity(user_home) if user_home else None
-        real_home = real_identity(home) if home else None
-        real_grants = [dict(g, path=real_parent(g["path"])) if "path" in g else g for g in grants]
-        cls = classify(rp, real_user_home, real_home, task, tmp_prefixes)
-        missing += missing_lines(rp, cls, ops, real_grants, now)
+    named = [(g, real_parent(g["path"])) for g in grants if g["type"] == "agent-config"]
+    missing = []
+    for target in ([entry] if entry == rp else [entry, rp]):
+        shown = p if real_parent(p) == target else target
+        for op in ops_for(payload["tool_name"], raw):
+            matching = [g for g, resolved in named if g["op"] == op and (g["path"] == target or resolved == target)]
+            if not any(grant_effective(g, now) for g in matching):
+                missing.append((op, shown, bool(matching)))
     if not missing:
         return None
     parts = []
-    for cls, op, path, later in missing:
+    for op, path, later in missing:
         note = " (a line for it exists but its effective time is later than now)" if later else ""
-        parts.append("%s is active agent configuration (%s)%s; ask for the line %s" % (
-            path, cls, note, "%sFM-GRANT v1 <dispatch or UTC time> agent-config %s %s%s" % (BT, op, path, BT)))
-    reason = "rule agent-config (FM-GRANT v1, decision 1c): " + "; ".join(parts)
+        parts.append("%s%s needs the line %sFM-GRANT v1 <dispatch or UTC time> agent-config %s %s%s" % (
+            path, note, BT, op, path, BT))
+    reason = "rule agent-config (FM-GRANT v1, decision 1c): this write reaches active agent configuration (%s); %s" % (
+        ", ".join(classes), "; ".join(parts))
+    if entry != rp:
+        reason += "; a symlink and its target each need their own line"
     if why:
         reason += "; no grant applies because " + why
-    return reason + (". Append needs-decision [key=grant-<slug>] to your status file naming that line and wait; "
+    return reason + (". Append needs-decision [key=grant-<slug>] to your status file naming the missing lines and wait; "
                      "do not write the file another way")
 
 

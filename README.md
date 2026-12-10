@@ -556,12 +556,17 @@ What it refuses in a worker session:
   `CLAUDE.md`, agents, commands, skills, plugins, keybindings) and
   `~/.claude.json`, under any `~/.codex*` (`config.toml`, `hooks.json`,
   `AGENTS.md`, rules, skills, agents), `~/AGENTS.md`, `~/CLAUDE.md`, shell
-  rc files, LaunchAgents, and firstmate's per-task guard files. Copies under
-  temporary directories and inside the task's own data directory are
-  scratch and pass. Paths are compared case-insensitively, because the
-  default macOS file system treats `.Claude/Settings.json` as the same file.
+  rc files, LaunchAgents, and firstmate's per-task guard files. Each path is
+  checked against `HOME` and `FM_HOME` both as written and with symlinks
+  resolved. Class paths are compared case-insensitively, because the default
+  macOS file system treats `.Claude/Settings.json` as the same file. Copies
+  under temporary directories and inside the task's own data directory (its
+  resolved path, matched with exact case) are scratch and pass.
 - Any write to a task grant record (`$FM_HOME/data/<task>/brief.md` or
-  `launch-brief.md`). No grant line covers these.
+  `launch-brief.md`). No grant line covers these. When `FM_HOME` is unset or
+  relative, any `data/<task>/brief.md` or `launch-brief.md` and any
+  firstmate guard file shape (`state/<task>.push-guard` and similar) is
+  refused, since the home cannot be located.
 
 Where grants come from: `$FM_HOME/data/$FM_TASK_ID/brief.md`, or
 `launch-brief.md` only when `brief.md` does not exist. A missing brief, a
@@ -579,10 +584,12 @@ or a `NotebookEdit`. A timestamped line covers only calls at or after that
 UTC second. A line that breaks the grammar (two spaces, an unknown operation,
 a relative or non-normal path, an impossible date) grants nothing. The parser
 is a self-contained port of `parse_grants()` from firstmate's agent-conduct
-tool and is checked against the same conformance rows. Both the written path
-and its real path must be covered, each by a line naming that path: a grant
-for a symlink does not cover its target. The deny message names the rule and
-the exact line to ask for, and never quotes file content.
+tool and is checked against the same conformance rows. When the written path
+or its real path is active agent configuration, both must be covered, each by
+its own line: a write through a symlink needs one line naming the link and
+one naming its target. A line naming a path through a symlinked directory
+covers the file at its resolved location. The deny message names the rule and
+the exact lines to ask for, and never quotes file content.
 
 What it does not cover: writes made through a shell (`Bash`, scripts,
 interpreters), Codex sessions (decision 1b leaves Codex to detection by the
