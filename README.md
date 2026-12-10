@@ -560,8 +560,10 @@ What it refuses in a worker session:
   checked against `HOME` and `FM_HOME` both as written and with symlinks
   resolved. Class paths are compared case-insensitively, because the default
   macOS file system treats `.Claude/Settings.json` as the same file. Copies
-  under temporary directories and inside the task's own data directory (its
-  resolved path, matched with exact case) are scratch and pass.
+  under temporary directories and inside the task's own data directory are
+  scratch and pass. The data directory matches with exact case, both as
+  written under `FM_HOME` and resolved, and only when the directory itself
+  is not a symlink.
 - Any write to a task grant record (`$FM_HOME/data/<task>/brief.md` or
   `launch-brief.md`). No grant line covers these. When `FM_HOME` is unset or
   relative, any `data/<task>/brief.md` or `launch-brief.md` and any

@@ -400,6 +400,30 @@ class ScratchExceptions(GuardCase):
         self.assertAllowed(self.verdict(payload(self.sb.data + "/.claude/settings.json")))
         self.assertAllowed(self.verdict(payload(self.sb.data + "/sub/.git/hooks/pre-commit")))
 
+    def test_data_directory_through_a_symlinked_fm_home_is_scratch(self):
+        link_fm = self.sb.root + "/fm-link"
+        os.symlink(self.sb.fm_home, link_fm)
+        env = self.sb.environ(FM_HOME=link_fm)
+        self.sb.brief()
+        for base in (link_fm, self.sb.fm_home):
+            for rel in ("/.mcp.json", "/.claude/settings.json"):
+                path = "%s/data/%s%s" % (base, TASK, rel)
+                with self.subTest(path=path):
+                    self.assertAllowed(self.verdict(payload(path), env=env))
+                    self.assertIsNone(run_guard(payload(path), env))
+        self.assertDenied(self.verdict(payload(self.sb.wt + "/.mcp.json"), env=env))
+        self.assertIn("rule grant-record", self.assertDenied(self.verdict(payload("%s/data/%s/brief.md" % (link_fm, TASK), "Edit"), env=env)))
+        self.assertDenied(self.verdict(payload(link_fm + "/data/other/.mcp.json"), env=env))
+
+    def test_data_directory_that_is_itself_a_symlink_is_not_scratch(self):
+        repo = self.sb.root + "/repo"
+        os.makedirs(repo)
+        shutil.rmtree(self.sb.data)
+        os.symlink(repo, self.sb.data)
+        for path in (self.sb.data + "/.mcp.json", repo + "/.mcp.json"):
+            with self.subTest(path=path):
+                self.assertDenied(self.verdict(payload(path)))
+
     def test_case_only_different_sibling_of_the_data_directory_is_not_scratch(self):
         self.sb.brief()
         sibling = os.path.join(self.sb.fm_home, "data", TASK.upper())

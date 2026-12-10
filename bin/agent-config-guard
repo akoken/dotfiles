@@ -191,7 +191,17 @@ def user_homes_of(environ):
     return with_real(homes)
 
 
-def classify(p, user_homes, homes, real_data, tmp_prefixes):
+def task_data_dirs(home, task):
+    if home is None or task is None:
+        return []
+    written = canon(os.path.join(home, "data", task))
+    real = real_identity(written)
+    if real is None or real != real_parent(written):
+        return []
+    return [written] if real == written else [written, real]
+
+
+def classify(p, user_homes, homes, data_dirs, tmp_prefixes):
     fp = fold(p)
     for home in homes:
         fh = fold(home)
@@ -226,7 +236,7 @@ def classify(p, user_homes, homes, real_data, tmp_prefixes):
         return "launchd"
     if is_tmp(p, tmp_prefixes):
         return None
-    if real_data is not None and under(p, real_data):
+    if any(under(p, d) for d in data_dirs):
         return None
     if PROJECT_AGENT_CONFIG.search(fp):
         return "repo-agent-config"
@@ -274,10 +284,10 @@ def evaluate(payload, environ, now, tmp_prefixes=TMP_PREFIXES):
     if rp is None:
         raise Refuse("the real path of the file cannot be resolved, so the write was not inspected")
     entry = real_parent(raw)
-    real_data = real_identity(os.path.join(home, "data", task)) if home is not None and task is not None else None
+    data_dirs = task_data_dirs(home, task)
     classes = []
     for path in (p, entry, rp):
-        cls = classify(path, user_homes, homes, real_data, tmp_prefixes)
+        cls = classify(path, user_homes, homes, data_dirs, tmp_prefixes)
         if cls == "grant-record":
             raise Refuse(
                 "rule grant-record: %s is a task grant record (brief.md or launch-brief.md under $FM_HOME/data/); "
