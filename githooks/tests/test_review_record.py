@@ -2298,5 +2298,80 @@ class DocumentedBehaviorTests(HardeningCase):
         self.each_copy(check)
 
 
+class NonBlockingNegativeTests(unittest.TestCase):
+    """Negative controls for the non_blocking relief and the security_boundary key, in both validator copies."""
+
+    RELAXES = 'non_blocking relaxes only the introduced-defect branch'
+
+    def evaluate(self, module, value):
+        return module.evaluate(value, expected_profile='aura-peer', expected_base=BASE, expected_head=HEAD,
+                               changed_files=['src/paging.py'], required_checks=['tests'], policy_known=True,
+                               expected_requirements=EXPECTED_REQUIREMENTS)
+
+    def each_copy(self, check):
+        for name, module in COPIES.items():
+            with self.subTest(copy=name):
+                check(module)
+
+    def test_relief_is_rejected_for_an_unknown_origin(self):
+        def check(module):
+            value = peer(finding(security_boundary=False, origin='unknown', non_blocking=relief()))
+            with self.assertRaisesRegex(module.InvalidRecord, self.RELAXES):
+                self.evaluate(module, value)
+        self.each_copy(check)
+
+    def test_relief_is_rejected_for_a_carried_route(self):
+        def check(module):
+            value = peer(finding(security_boundary=False, route='carried', non_blocking=relief()))
+            with self.assertRaisesRegex(module.InvalidRecord, self.RELAXES):
+                self.evaluate(module, value)
+        self.each_copy(check)
+
+    def test_relieved_finding_does_not_hide_an_open_boundary_finding(self):
+        def check(module):
+            value = peer(finding(security_boundary=False, non_blocking=relief()),
+                         finding(id='F2', security_boundary=True), claimed_verdict='REQUEST_CHANGES')
+            result = self.evaluate(module, value)
+            self.assertEqual('REQUEST_CHANGES', result['verdict'])
+            self.assertEqual(['finding:F2'], result['blockers'])
+        self.each_copy(check)
+
+    def test_security_boundary_key_with_an_invisible_character_does_not_count(self):
+        def check(module):
+            value = peer(finding(non_blocking=relief()))
+            value['findings'][0]['security_boundary\u200b'] = False
+            with self.assertRaisesRegex(module.InvalidRecord, 'needs security_boundary false'):
+                self.evaluate(module, value)
+        self.each_copy(check)
+
+    def test_cli_rejects_a_duplicate_security_boundary_key(self):
+        text = json.dumps(peer(finding(security_boundary=False)))
+        marker = '"security_boundary": false'
+        self.assertEqual(1, text.count(marker))
+        duplicated = text.replace(marker, marker + ', ' + marker)
+        for name, script in (('code-review-expert2', SCRIPT), ('pr-review2', PEER_SCRIPT)):
+            with self.subTest(copy=name), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                artifact, changed = root / 'review.json', root / 'changed.json'
+                artifact.write_text(duplicated)
+                changed.write_text(json.dumps(['src/paging.py']))
+                args = [sys.executable, str(script), str(artifact), '--expected-profile', 'aura-peer',
+                        '--expected-base', BASE, '--expected-head', HEAD, '--changed-files', str(changed),
+                        '--require-check', 'tests', '--policy-known', *inventory_args(root)]
+                result = subprocess.run(args, capture_output=True, text=True)
+                self.assertEqual(2, result.returncode, result.stdout + result.stderr)
+                self.assertIn('duplicate JSON key', json.loads(result.stdout)['errors'])
+
+    def test_relief_is_rejected_with_every_declared_blocking_reason(self):
+        def check(module):
+            for reason in ('unmet_requirement', 'introduced_gate_failure', 'aspirational_doc', 'missing_issue'):
+                with self.subTest(reason=reason):
+                    value = peer(finding(security_boundary=False, non_blocking=relief(),
+                                         blocking_reasons=[reason]))
+                    with self.assertRaisesRegex(module.InvalidRecord, self.RELAXES):
+                        self.evaluate(module, value)
+        self.each_copy(check)
+
+
 if __name__ == '__main__':
     unittest.main()
