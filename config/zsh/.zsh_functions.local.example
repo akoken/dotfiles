@@ -5,6 +5,12 @@
 # project directory, a venv, a model server not in the Brewfile). Copy this
 # file to ~/.zsh_functions.local (outside the repo, never tracked) and adapt
 # it; .zsh_functions sources it automatically if present.
+#
+# A key or token goes only into the environment of the one process that needs
+# it, through a prefix assignment (`VAR=value cmd`): never on the command line
+# (`--api-key ...` is visible to `ps`) and never `export`ed (every later
+# command in that shell would inherit it). local_llm_server and local_claude
+# below show both sides of a local model setup in that form.
 
 q36_mlx() {
     cd ~/mlx_projects
@@ -30,4 +36,17 @@ q38_mlx() {
       --copyspec-mode auto \
       --chat-template-args '{"reasoning_effort":"low"}' \
       --port 8081
+}
+
+local_llm_server() {
+    LLAMA_API_KEY="${LOCAL_API_KEY}" \
+    llama-server --model "${1:?usage: local_llm_server <model-path>}" \
+      --host 127.0.0.1 --port 8081
+}
+
+local_claude() {
+    ANTHROPIC_BASE_URL=http://127.0.0.1:8081 \
+    ANTHROPIC_AUTH_TOKEN="${LOCAL_API_KEY}" \
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
+    claude --model "${LOCAL_MODEL_NAME:?set LOCAL_MODEL_NAME}" "$@"
 }
