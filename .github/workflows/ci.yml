@@ -61,6 +61,22 @@ jobs:
       - name: Badge only while the plugin is enabled; exit 0 in every case
         run: bash tests/statusline-caveman.sh
 
+  sbx-sync:
+    name: sbx-sync allowlist (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Allowlisted copy, dereferenced links, sandbox state kept (fake sbx)
+        run: bash tests/sbx-sync.sh
+
   agent-env-guard:
     # ubuntu: sh=dash, bash 5, zsh 5; macos: sh=bash 3.2, bash 3.2, zsh 5.
     # The shell corpus fails on a missing shell or an unmeasured profile.

@@ -698,7 +698,7 @@ Custom scripts in `bin/` are symlinked to `~/bin` and available on `$PATH`:
 | `git-graph`          | Visual git log graph |
 | `ip`                 | Print your public IP address |
 | `jwt`                | Decode a JWT token |
-| `sbx-sync`           | Sync Codex/Claude config into a sandbox environment |
+| `sbx-sync`           | Copy Codex/Claude config into a Docker sandbox with `sbx cp`, links copied as their content. Claude: only `CLAUDE.md`, `settings.json`, `statusline-command.sh`, `skills`, `agents`, `commands` and `hooks`; transcripts, history and session state stay on the host. Codex: `~/.codex` without its machine state (sessions, logs, history, auth, databases, caches). Each copied top-level entry replaces the sandbox's own; everything else in the sandbox home, such as its login and sessions, is kept |
 | `secret-get`         | Read one key from the 1Password `agent-keys` vault, see [Agent Keys](#agent-keys) |
 | `update`             | Update Homebrew packages and Neovim plugins|
 | `wgh`                | Clean up ghost windows in AeroSpace |
