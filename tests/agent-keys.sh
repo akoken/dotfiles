@@ -5,10 +5,14 @@
 # the shell wrappers in config/zsh/.zsh_agent_keys, the Context7 MCP configs,
 # `install.sh mcp`, and bin/context7-config-check (`install.sh doctor`).
 #
-# Every case runs against a fake `security`, `op`, `npm` and `npx` placed
-# first on a private PATH, with synthetic values only. Nothing here reads the
-# real Keychain or 1Password, and no failure message prints a value: failures
-# name the case, never the data.
+# Every case runs with synthetic values only. bin/secret-get takes `security`
+# and `op` from fixed absolute paths, never from PATH, so the cases run a copy
+# of bin/ in a temp directory whose secret-get has exactly those two path lines
+# pointed at fakes (see "tool lookup" below); fakes of the same names first on
+# PATH stand for a project directory that must never be called. `npm` and
+# `npx` are faked first on the private PATH. Nothing here reads the real
+# Keychain or 1Password, and no failure message prints a value: failures name
+# the case, never the data.
 
 set +x
 set -Eeuo pipefail
@@ -44,17 +48,81 @@ or_value="synthetic-openrouter-value-50"
 obss_value="synthetic-obss-value-51"
 stale_copilot="synthetic-stale-copilot-52"
 markers=("$token" "$xai_value" "$jira_value" "$ctx_value" "$other_jira" "$other_ctx" "$other_or" "$other_obss" "$stale_xai" "$caller_value" "$or_value" "$obss_value" "$stale_copilot")
-key_names=(CONTEXT7_API_KEY OBSS_LLM_API_KEY OPENROUTER_API_KEY XAI_API_KEY JIRA_API_TOKEN OP_SERVICE_ACCOUNT_TOKEN)
+
+# The managed key names come from their one source, bin/agent-keys.list.
+key_names=()
+while IFS= read -r n || [ -n "$n" ]; do
+  [ -z "$n" ] || key_names+=("$n")
+done <"$repo/bin/agent-keys.list"
+[ "${#key_names[@]}" -gt 0 ] || fail "bin/agent-keys.list holds no names"
+
+audited_names=(COPILOT_PROVIDER_API_KEY LLAMA_CPP_API_KEY LOCAL_API_KEY)
+watch_names=("${key_names[@]}")
+for n in "${audited_names[@]}"; do
+  case " ${key_names[*]} " in *" $n "*) ;; *) watch_names+=("$n") ;; esac
+done
+
+# Every managed name with a stale synthetic value a child must never see.
+stale_env=()
+i=60
+for n in "${key_names[@]}"; do
+  if [ "$n" = OP_SERVICE_ACCOUNT_TOKEN ]; then
+    stale_env+=("$n=$token")
+  else
+    stale_env+=("$n=synthetic-stale-$i")
+    markers+=("synthetic-stale-$i")
+  fi
+  i=$((i + 1))
+done
 
 fakebin="$work/fakebin"
+sysdir="$work/sys"
+bindir="$work/bin"
 home="$work/home"
-mkdir -p "$fakebin" "$home"
+mkdir -p "$fakebin" "$sysdir/brew" "$sysdir/local" "$bindir" "$home"
+case "$sysdir" in *[!A-Za-z0-9/._-]*) fail "temp directory path has characters the path patch cannot hold" ;; esac
 oplog="$work/op.log"
+seclog="$work/security.log"
+pathlog="$work/path.log"
 
-cat >"$fakebin/security" <<EOF
+# --- tool lookup: the copy under test ----------------------------------------
+# The shipped bin/secret-get names its tools in two literal lines. The copy
+# differs from it in exactly those two lines, which point at the fakes in
+# $sysdir; it must hold no real tool path, so no case can reach the real
+# Keychain or 1Password CLI. This runs before any case starts secret-get.
+cp -R "$repo/bin/." "$bindir/"
+"$py" - "$bindir/secret-get" "$sysdir" <<'PY' || fail "bin/secret-get does not hold the two fixed tool path lines the tests replace"
+import sys
+path, sysdir = sys.argv[1], sys.argv[2]
+with open(path) as fh:
+    text = fh.read()
+pairs = [
+    ("\nsecurity_paths=(/usr/bin/security)\n", f"\nsecurity_paths=({sysdir}/security)\n"),
+    ("\nop_paths=(/opt/homebrew/bin/op /usr/local/bin/op)\n", f"\nop_paths=({sysdir}/brew/op {sysdir}/local/op)\n"),
+]
+for old, new in pairs:
+    assert text.count(old) == 1
+    text = text.replace(old, new)
+for real in ("/usr/bin/security", "/opt/homebrew/bin/op", "/usr/local/bin/op"):
+    assert real not in text
+with open(path, "w") as fh:
+    fh.write(text)
+PY
+[ "$(diff "$repo/bin/secret-get" "$bindir/secret-get" | grep -c '^[<>]' || true)" -eq 4 ] ||
+  fail "the secret-get copy differs from bin/secret-get in more than its two tool path lines"
+
+# Same-named fakes first on PATH: a project directory (direnv PATH_add) that
+# secret-get must never call.
+for t in security op; do
+  printf '#!/bin/sh\necho "%s called from PATH" >>"%s"\nexit 99\n' "$t" "$pathlog" >"$fakebin/$t"
+  chmod +x "$fakebin/$t"
+done
+
+cat >"$sysdir/security" <<EOF
 #!/bin/sh
 set +x
 # fake macOS security: only the agent-keys service account token exists
+echo called >>'$seclog'
 [ "\${FAKE_SECURITY_MODE:-ok}" = fail ] && exit 44
 [ "\$1" = find-generic-password ] || exit 2
 shift
@@ -71,7 +139,7 @@ done
 printf '%s\n' '$token'
 EOF
 
-cat >"$fakebin/op" <<EOF
+cat >"$sysdir/brew/op" <<EOF
 #!/bin/sh
 set +x
 # fake 1Password CLI: records argv and selected environment facts, serves
@@ -80,7 +148,14 @@ set +x
   printf 'argv:%s\n' "\$*"
   printf 'token-match:%s\n' "\$([ "\${OP_SERVICE_ACCOUNT_TOKEN-}" = '$token' ] && echo yes || echo no)"
   printf 'connect-host:%s\n' "\${OP_CONNECT_HOST-unset}"
-  printf 'jira-in-op:%s\n' "\${JIRA_API_TOKEN:+set}"
+  printf 'managed-in-op:'
+  for n in ${watch_names[*]}; do
+    [ "\$n" = OP_SERVICE_ACCOUNT_TOKEN ] && continue
+    eval "v=\\\${\$n-}"
+    [ -z "\$v" ] || printf '%s ' "\$n"
+  done
+  printf '\n'
+  printf 'parity-probe-in-op:%s\n' "\${AGENT_KEYS_PARITY_PROBE:+set}"
 } >>'$oplog'
 case "\${FAKE_OP_MODE:-ok}" in
   fail)
@@ -109,12 +184,13 @@ cat >"$fakebin/probe" <<EOF
 set +x
 out="\$1"
 : >"\$out"
-for name in ${key_names[*]}; do
+for name in ${watch_names[*]}; do
   eval "v=\\\${\$name-}"
   [ -n "\$v" ] || continue
   case "\$name=\$v" in
     XAI_API_KEY='$xai_value' | JIRA_API_TOKEN='$jira_value' | CONTEXT7_API_KEY='$ctx_value' | \\
-      OPENROUTER_API_KEY='$or_value' | OBSS_LLM_API_KEY='$obss_value') printf '%s=match\n' "\$name" >>"\$out" ;;
+      OPENROUTER_API_KEY='$or_value' | OBSS_LLM_API_KEY='$obss_value' | \\
+      COPILOT_PROVIDER_API_KEY='$obss_value') printf '%s=match\n' "\$name" >>"\$out" ;;
     *) printf '%s=other\n' "\$name" >>"\$out" ;;
   esac
 done
@@ -168,12 +244,13 @@ printf 'key:%s\ntype:%s\nurl:%s\n' "\$k" "\${COPILOT_PROVIDER_TYPE-unset}" "\${C
 } >"\$out.argv"
 exit "\${FAKE_COPILOT_EXIT:-0}"
 EOF
-chmod +x "$fakebin/security" "$fakebin/op" "$fakebin/probe" "$fakebin/probe-var" "$fakebin/qwen" "$fakebin/copilot"
+chmod +x "$sysdir/security" "$sysdir/brew/op" "$fakebin/probe" "$fakebin/probe-var" "$fakebin/qwen" "$fakebin/copilot"
 
-# Private PATH: fakes first, then the repo's bin, then the system.
-export PATH="$fakebin:$repo/bin:/usr/bin:/bin"
+# Private PATH: fakes first, then the copy of bin, then the system. The
+# repo's own bin is never on it.
+export PATH="$fakebin:$bindir:/usr/bin:/bin"
 export USER="${USER:-tester}"
-unset "${key_names[@]}" BASH_ENV ENV
+unset "${watch_names[@]}" BASH_ENV ENV
 
 no_marker_in() { # <file> <label>: fixed message only, never the match
   local m
@@ -189,13 +266,15 @@ expect_probe() { # <file> <expected-content> <label>
 
 # --- secret-get: success -----------------------------------------------------
 : >"$oplog"
-out="$(OP_CONNECT_HOST=http://connect.invalid JIRA_API_TOKEN="$other_jira" secret-get xai)" || fail "secret-get xai failed"
+out="$(env OP_CONNECT_HOST=http://connect.invalid "${stale_env[@]}" secret-get xai)" || fail "secret-get xai failed"
 [ "$out" = "$xai_value" ] || fail "secret-get xai printed the wrong value"
 grep -qx 'argv:read --no-newline op://agent-keys/xai/credential' "$oplog" || fail "op not called with the expected read reference"
 grep -qx 'token-match:yes' "$oplog" || fail "op did not receive the service account token"
 grep -qx 'connect-host:unset' "$oplog" || fail "OP_CONNECT_HOST leaked into op"
-grep -qx 'jira-in-op:' "$oplog" || fail "another managed key leaked into op"
-! grep '^argv:' "$oplog" | grep -qF "$token" || fail "token appeared on op's command line"
+grep -qx 'managed-in-op:' "$oplog" || fail "a managed key from bin/agent-keys.list leaked into op"
+argv_lines="$(grep '^argv:' "$oplog")"
+case "$argv_lines" in *"$token"*) fail "token appeared on op's command line" ;; esac
+[ ! -s "$pathlog" ] || fail "secret-get called a security or op found on PATH"
 
 # --- failure paths print no value and no token -------------------------------
 check_failure() { # <label> <expected-status|any> <command...>
@@ -219,6 +298,63 @@ for bad in '../xai' 'xai/credential' '-x' 'a b' 'x?y' ''; do
 done
 [ ! -s "$oplog" ] || fail "op was called for an invalid item name"
 
+# --- tool lookup: fixed paths only, PATH never consulted ---------------------
+# A project directory first on PATH (direnv PATH_add) holds its own security
+# and op; none of these cases may call them.
+first_op="$sysdir/brew/op"
+second_op="$sysdir/local/op"
+mv "$first_op" "$work/op.real"
+
+: >"$seclog"
+check_failure "no op at any fixed path" 1 secret-get xai
+if ! grep -qF -e "$first_op" "$work/f.err" || ! grep -qF -e "$second_op" "$work/f.err"; then
+  fail "missing op: the error does not name every path tried"
+fi
+[ ! -s "$seclog" ] || fail "missing op: the Keychain was read although op cannot run"
+
+cp "$work/op.real" "$second_op"
+out="$(secret-get xai)" || fail "secret-get failed with op only at the second fixed path"
+[ "$out" = "$xai_value" ] || fail "secret-get printed the wrong value with op at the second fixed path"
+mkdir "$first_op"
+out="$(secret-get xai)" || fail "secret-get did not skip a directory at the first op path"
+[ "$out" = "$xai_value" ] || fail "secret-get printed the wrong value past a directory at the first op path"
+rmdir "$first_op"
+cp "$work/op.real" "$first_op"
+chmod -x "$first_op"
+out="$(secret-get xai)" || fail "secret-get did not skip a non-executable first op path"
+[ "$out" = "$xai_value" ] || fail "secret-get printed the wrong value past a non-executable op"
+rm -f "$first_op" "$second_op"
+mv "$work/op.real" "$first_op"
+
+mv "$sysdir/security" "$work/security.real"
+: >"$oplog"
+check_failure "no security at its fixed path" 1 secret-get xai
+grep -qF -e "$sysdir/security" "$work/f.err" || fail "missing security: the error does not name the path tried"
+[ ! -s "$oplog" ] || fail "missing security: op was started"
+mv "$work/security.real" "$sysdir/security"
+[ ! -s "$pathlog" ] || fail "secret-get called a security or op found on PATH"
+
+# The shipped script resolves nothing through PATH: no lookup builtin, no
+# PATH assignment, and both tools run through the resolved variables only.
+if grep -nE 'command -v|(^|[^A-Za-z_])(type|which|hash)[[:space:]]|(^|[^A-Za-z_])PATH=' "$repo/bin/secret-get" >/dev/null; then
+  fail "bin/secret-get looks a tool up through PATH"
+fi
+grep -qE '^[[:space:]]*exec "\$op_bin" read ' "$repo/bin/secret-get" || fail "bin/secret-get does not start op through its fixed path"
+grep -qE '"\$security_bin" find-generic-password' "$repo/bin/secret-get" ||
+  fail "bin/secret-get does not run security through its fixed path"
+
+# with-secret uses only the secret-get next to it, never one found on PATH.
+lonely="$work/lonely"
+mkdir -p "$lonely"
+cp "$bindir/with-secret" "$bindir/agent-keys.list" "$lonely/"
+printf '#!/bin/sh\necho "getter called from PATH" >>"%s"\nprintf %%s x\n' "$pathlog" >"$fakebin/secret-get"
+chmod +x "$fakebin/secret-get"
+rm -f "$work/never"
+check_failure "with-secret without its sibling getter" 1 "$lonely/with-secret" xai XAI_API_KEY probe "$work/never"
+[ ! -e "$work/never" ] || fail "with-secret started the command without its sibling getter"
+[ ! -s "$pathlog" ] || fail "with-secret called a getter found on PATH"
+rm -f "$fakebin/secret-get"
+
 # --- inherited xtrace never traces a secret ----------------------------------
 # bash imports SHELLOPTS from the environment, so a caller running with
 # `set -x` exported would otherwise trace every assignment holding the token
@@ -241,15 +377,13 @@ env SHELLOPTS=xtrace context7-headers >"$work/x.out" 2>/dev/null || fail "contex
 with-secret xai XAI_API_KEY probe "$work/child.env" || fail "with-secret failed"
 expect_probe "$work/child.env" "XAI_API_KEY=match" "with-secret clean env"
 
-# A session that still carries the old global exports (and a stray token)
-# must not hand them to the consumer.
-env JIRA_API_TOKEN="$other_jira" CONTEXT7_API_KEY="$other_ctx" OPENROUTER_API_KEY="$other_or" \
-  OBSS_LLM_API_KEY="$other_obss" XAI_API_KEY="$stale_xai" OP_SERVICE_ACCOUNT_TOKEN="$token" \
-  with-secret xai XAI_API_KEY probe "$work/child.env" || fail "with-secret failed with inherited keys"
+# A session that still carries every managed name (old global exports, a
+# stray token) must not hand any of them to the consumer.
+env "${stale_env[@]}" with-secret xai XAI_API_KEY probe "$work/child.env" || fail "with-secret failed with inherited keys"
 expect_probe "$work/child.env" "XAI_API_KEY=match" "with-secret inherited keys"
 
 # The target name must not collide with the script's own variables.
-for name in value item var here getter; do
+for name in value item var here getter managed_names name list; do
   with-secret xai "$name" probe-var "$name" "$work/var.out" || fail "with-secret into '$name' failed"
   [ "$(cat "$work/var.out")" = match ] || fail "with-secret into '$name' did not deliver the value"
 done
@@ -279,11 +413,10 @@ ln -s probe "$fakebin/jira"
 # Every managed key and the service account token with a value the wrapped
 # child must not see, plus stale Copilot provider settings the wrapper must
 # override; sourced by the wrapper checks in a subshell only.
-cat >"$work/stale.env" <<EOF
-export CONTEXT7_API_KEY='$other_ctx' OBSS_LLM_API_KEY='$other_obss' OPENROUTER_API_KEY='$other_or'
-export XAI_API_KEY='$stale_xai' JIRA_API_TOKEN='$other_jira' OP_SERVICE_ACCOUNT_TOKEN='$token'
-export COPILOT_PROVIDER_API_KEY='$stale_copilot' COPILOT_PROVIDER_TYPE=azure COPILOT_PROVIDER_BASE_URL=https://stale.invalid
-EOF
+{
+  for kv in "${stale_env[@]}"; do printf "export %s='%s'\n" "${kv%%=*}" "${kv#*=}"; done
+  echo "export COPILOT_PROVIDER_TYPE=azure COPILOT_PROVIDER_BASE_URL=https://stale.invalid"
+} >"$work/stale.env"
 
 run_wrappers() { # <shell> [startup-file flags]
   local sh="$1" name status=0
@@ -323,8 +456,12 @@ run_wrappers() { # <shell> [startup-file flags]
       [ "$s" -ne 0 ] || { echo "copilot-obss exited 0 on vault $mode" >&2; exit 18; }
       [ ! -e "$2/copilot.$mode.env" ] || { echo "copilot-obss started copilot on vault $mode" >&2; exit 19; }
     done
-    for n in CONTEXT7_API_KEY OBSS_LLM_API_KEY OPENROUTER_API_KEY XAI_API_KEY JIRA_API_TOKEN OP_SERVICE_ACCOUNT_TOKEN \
-      COPILOT_PROVIDER_API_KEY COPILOT_PROVIDER_TYPE COPILOT_PROVIDER_BASE_URL; do
+    while IFS= read -r n; do
+      [ -n "$n" ] || continue
+      eval "v=\${$n-}"
+      [ -z "$v" ] || { echo "parent shell holds $n" >&2; exit 14; }
+    done <"$1/bin/agent-keys.list"
+    for n in COPILOT_PROVIDER_TYPE COPILOT_PROVIDER_BASE_URL; do
       eval "v=\${$n-}"
       [ -z "$v" ] || { echo "parent shell holds $n" >&2; exit 14; }
     done
@@ -346,7 +483,7 @@ run_wrappers() { # <shell> [startup-file flags]
   local run provider
   provider="$(printf 'key:match\ntype:openai\nurl:https://ai.obss.tech/llm/v1')"
   for run in clean stale exit; do
-    expect_probe "$work/copilot.$run.env" "" "$sh copilot-obss wrapper ($run)"
+    expect_probe "$work/copilot.$run.env" "COPILOT_PROVIDER_API_KEY=match" "$sh copilot-obss wrapper ($run)"
     [ "$(cat "$work/copilot.$run.provider")" = "$provider" ] ||
       fail "$sh copilot-obss wrapper ($run): wrong provider key, type or URL"
   done
@@ -366,8 +503,9 @@ fi
 
 # --- leak scans: report file names or a fixed message, never the match ------
 scan_global_exports() { # <dir>
-  local hits
-  hits="$(grep -rlE '^[[:space:]]*(export[[:space:]]+)?(CONTEXT7_API_KEY|OBSS_LLM_API_KEY|OPENROUTER_API_KEY|XAI_API_KEY|JIRA_API_TOKEN)=' "$1" || true)"
+  local hits alternatives
+  alternatives="$(IFS='|'; echo "${key_names[*]}")"
+  hits="$(grep -rlE "^[[:space:]]*(export[[:space:]]+)?($alternatives)=" "$1" || true)"
   [ -z "$hits" ] || fail "a shell file assigns an agent key globally: $(echo "$hits" | tr '\n' ' ')"
 }
 scan_literal_keys() { # <file...>
@@ -407,7 +545,7 @@ server_log="$work/server.log"
 trusted="$home/.local/share/agent-mcp/context7/node_modules/.bin"
 proj="$work/project"
 mkdir -p "$trusted" "$proj/node_modules/.bin" "$proj/node_modules/@upstash/context7-mcp"
-ln -s "$repo/bin" "$home/bin"
+ln -s "$bindir" "$home/bin"
 cat >"$trusted/context7-mcp" <<EOF
 #!/bin/sh
 set +x
@@ -649,5 +787,217 @@ if env HOME="$chk" bash "$repo/install.sh" doctor >"$work/doctor.log" 2>&1; then
   fail "install.sh doctor passed a static Context7 header"
 fi
 no_marker_in "$work/doctor.log" "install.sh doctor output"
+
+# --- managed key list: one source, every consumer reads it -------------------
+# bin/agent-keys.list is the only place the managed names are written down.
+"$py" - "$repo/bin/agent-keys.list" <<'PY' || fail "bin/agent-keys.list must hold unique, sorted variable names, one per line"
+import re, sys
+with open(sys.argv[1]) as fh:
+    lines = fh.read().split("\n")
+assert lines[-1] == "", "missing final newline"
+names = lines[:-1]
+assert names and all(re.fullmatch(r"[A-Z_][A-Z0-9_]*", n) for n in names)
+assert names == sorted(set(names))
+PY
+
+# No consumer keeps its own copy of a listed name in its code (comments may
+# show an example); bin/secret-get spells the service account token once, to
+# hand it to op.
+for n in "${key_names[@]}"; do
+  for f in secret-get with-secret agent-env-tripwire; do
+    count="$(grep -v -E '^[[:space:]]*#' "$repo/bin/$f" | grep -c -w -e "$n" || true)"
+    allowed=0
+    [ "$f:$n" != "secret-get:OP_SERVICE_ACCOUNT_TOKEN" ] || allowed=1
+    [ "$count" -eq "$allowed" ] || fail "bin/$f spells the managed name $n itself instead of reading bin/agent-keys.list"
+  done
+done
+
+"$py" - "$repo/README.md" "$repo/bin/agent-keys.list" <<'PY' || fail "the README managed key list differs from bin/agent-keys.list"
+import re, sys
+with open(sys.argv[1]) as fh:
+    readme = fh.read()
+with open(sys.argv[2]) as fh:
+    want = [line for line in fh.read().split("\n") if line]
+blocks = re.findall(r"<!-- agent-keys\.list:begin -->\n(.*?)<!-- agent-keys\.list:end -->", readme, re.S)
+assert len(blocks) == 1, "want exactly one marked list"
+got = re.findall(r"^- `([A-Za-z0-9_]+)`", blocks[0], re.M)
+assert got == want, "names or order differ"
+PY
+
+tpath="$(dirname "$py"):/usr/bin:/bin"
+trip() { # <tripwire> <out> [NAME=value...]: always exit 0, never stderr, never a value
+  local t="$1" o="$2" status=0
+  shift 2
+  env -i PATH="$tpath" "$@" "$t" </dev/null >"$o" 2>"$work/trip.err" || status=$?
+  [ "$status" -eq 0 ] || fail "agent-env-tripwire exited $status"
+  [ ! -s "$work/trip.err" ] || fail "agent-env-tripwire wrote to stderr"
+  no_marker_in "$o" "agent-env-tripwire output"
+}
+trip_says() { # <out> <label> <python condition on msg (systemMessage) and ctx (additionalContext)>
+  "$py" - "$1" "$3" <<'PY' || fail "agent-env-tripwire: $2"
+import json, sys
+with open(sys.argv[1]) as fh:
+    out = json.loads(fh.read())
+msg = out["systemMessage"]
+ctx = out.get("hookSpecificOutput", {}).get("additionalContext", "")
+assert eval(sys.argv[2], {"msg": msg, "ctx": ctx})
+PY
+}
+
+# Every listed name is reported by the tripwire.
+trip "$repo/bin/agent-env-tripwire" "$work/trip.out" "${stale_env[@]}"
+trip_says "$work/trip.out" "does not report every name in bin/agent-keys.list" \
+  "all(n in msg and n in ctx for n in '${key_names[*]}'.split()) and 'agent-keys.list' not in msg"
+
+# A name added to the list reaches every consumer: a copy of bin/ with one
+# extra, suffix-free name. The unchanged copy is the healthy neighbour that
+# shows the probe would see the name.
+parity_value="synthetic-parity-probe-70"
+markers+=("$parity_value")
+extra="$work/bin-extra"
+mkdir -p "$extra"
+cp -R "$bindir/." "$extra/"
+echo AGENT_KEYS_PARITY_PROBE >>"$extra/agent-keys.list"
+
+: >"$oplog"
+env AGENT_KEYS_PARITY_PROBE="$parity_value" secret-get xai >/dev/null || fail "secret-get failed (parity neighbour)"
+grep -qx 'parity-probe-in-op:set' "$oplog" || fail "parity neighbour: op does not see an unmanaged name"
+: >"$oplog"
+env AGENT_KEYS_PARITY_PROBE="$parity_value" "$extra/secret-get" xai >/dev/null || fail "secret-get failed with an extra listed name"
+grep -qx 'parity-probe-in-op:' "$oplog" || fail "secret-get ignores a name added to agent-keys.list"
+
+env AGENT_KEYS_PARITY_PROBE="$parity_value" with-secret xai XAI_API_KEY probe-var AGENT_KEYS_PARITY_PROBE "$work/var.out" ||
+  fail "with-secret failed (parity neighbour)"
+[ "$(cat "$work/var.out")" = other ] || fail "parity neighbour: the child does not see an unmanaged name"
+env AGENT_KEYS_PARITY_PROBE="$parity_value" "$extra/with-secret" xai XAI_API_KEY probe-var AGENT_KEYS_PARITY_PROBE "$work/var.out" ||
+  fail "with-secret failed with an extra listed name"
+[ "$(cat "$work/var.out")" = missing ] || fail "with-secret ignores a name added to agent-keys.list"
+
+trip "$bindir/agent-env-tripwire" "$work/trip.out" AGENT_KEYS_PARITY_PROBE="$parity_value"
+[ ! -s "$work/trip.out" ] || fail "parity neighbour: the tripwire reports an unmanaged, suffix-free name"
+trip "$extra/agent-env-tripwire" "$work/trip.out" AGENT_KEYS_PARITY_PROBE="$parity_value"
+trip_says "$work/trip.out" "ignores a name added to agent-keys.list" "'AGENT_KEYS_PARITY_PROBE' in msg"
+
+audited_env=()
+i=80
+for n in "${audited_names[@]}"; do
+  grep -qx -e "$n" "$repo/bin/agent-keys.list" || fail "bin/agent-keys.list lacks the audited name $n"
+  audited_env+=("$n=synthetic-audited-$i")
+  markers+=("synthetic-audited-$i")
+  i=$((i + 1))
+done
+: >"$oplog"
+env "${audited_env[@]}" secret-get xai >/dev/null || fail "secret-get failed (audited names)"
+grep -qx 'managed-in-op:' "$oplog" || fail "secret-get hands an audited name to op"
+for n in "${audited_names[@]}"; do
+  env "${audited_env[@]}" with-secret xai XAI_API_KEY probe-var "$n" "$work/var.out" ||
+    fail "with-secret failed (audited name $n)"
+  [ "$(cat "$work/var.out")" = missing ] || fail "with-secret hands the audited name $n to the child"
+done
+trip "$bindir/agent-env-tripwire" "$work/trip.out" "${audited_env[@]}"
+trip_says "$work/trip.out" "does not report every audited name" \
+  "all(n in msg and n in ctx for n in '${audited_names[*]}'.split()) and 'agent-keys.list' not in msg"
+
+# A list that breaks the line grammar fails closed in secret-get and
+# with-secret (nothing read, nothing started) and is said out loud by the
+# tripwire. Each consumer meets the same bytes on its own: with-secret runs
+# next to a recording getter, so a getter refusal cannot stand in for its own.
+recorder="$work/bin-recorder"
+getlog="$work/getter.log"
+mkdir -p "$recorder"
+cp -R "$bindir/." "$recorder/"
+cat >"$recorder/secret-get" <<EOF
+#!/bin/sh
+echo called >>'$getlog'
+printf '%s' '$xai_value'
+EOF
+chmod +x "$recorder/secret-get"
+: >"$getlog"
+"$recorder/with-secret" xai XAI_API_KEY probe-var XAI_API_KEY "$work/var.out" ||
+  fail "with-secret failed next to a recording getter"
+[ "$(cat "$getlog")" = called ] && [ "$(cat "$work/var.out")" = match ] ||
+  fail "recording getter neighbour: with-secret did not use its sibling getter"
+
+mklist() {
+  "$py" - "$bindir/agent-keys.list" "$2" "$1" <<'PY'
+import sys
+src, dst, variant = sys.argv[1:]
+with open(src, "rb") as fh:
+    data = fh.read()
+first, rest = data.split(b"\n", 1)
+samples = {
+    "empty": b"",
+    "invalid": first + b"\nnot-a-name\n" + rest,
+    "nul-line": first + b"\n\x00\n" + rest,
+    "nul-in-name": first[:3] + b"\x00" + first[3:] + b"\n" + rest,
+    "vertical-tab": first + b"\x0bVT_EXTRA_NAME\n" + rest,
+    "form-feed": first + b"\x0cFF_EXTRA_NAME\n" + rest,
+    "crlf": data.replace(b"\n", b"\r\n"),
+    "cr-only": data.replace(b"\n", b"\r"),
+    "blank-line": first + b"\n\n" + rest,
+    "trailing-blank": data + b"\n",
+    "tab": first + b"\t\n" + rest,
+    "space": b" " + first + b"\n" + rest,
+    "lowercase": first.lower() + b"\n" + rest,
+    "leading-digit": b"1" + first + b"\n" + rest,
+    "non-ascii": first + b"\xc3\x89\n" + rest,
+    "no-final-newline": data.rstrip(b"\n"),
+}
+with open(dst, "wb") as fh:
+    fh.write(samples[variant])
+PY
+}
+
+variants=(missing empty invalid nul-line nul-in-name vertical-tab form-feed crlf cr-only blank-line trailing-blank tab space lowercase leading-digit non-ascii)
+[ "$(id -u)" -eq 0 ] || variants+=(unreadable)
+for variant in "${variants[@]}"; do
+  d="$work/bin-$variant"
+  dw="$work/wrap-$variant"
+  mkdir -p "$d" "$dw"
+  cp -R "$bindir/." "$d/"
+  cp -R "$recorder/." "$dw/"
+  case "$variant" in
+    missing) rm "$d/agent-keys.list" "$dw/agent-keys.list" ;;
+    unreadable) chmod 000 "$d/agent-keys.list" "$dw/agent-keys.list" ;;
+    *)
+      mklist "$variant" "$d/agent-keys.list"
+      cp "$d/agent-keys.list" "$dw/agent-keys.list"
+      ;;
+  esac
+  : >"$seclog"
+  : >"$oplog"
+  check_failure "secret-get with a $variant list" 1 "$d/secret-get" xai
+  grep -qF 'agent-keys.list' "$work/f.err" || fail "secret-get with a $variant list: the error does not name the list"
+  [ ! -s "$seclog" ] && [ ! -s "$oplog" ] || fail "secret-get read the Keychain or ran op with a $variant list"
+  : >"$getlog"
+  rm -f "$work/never"
+  check_failure "with-secret with a $variant list" 1 "$dw/with-secret" xai XAI_API_KEY probe "$work/never"
+  grep -qF 'agent-keys.list' "$work/f.err" || fail "with-secret with a $variant list: the error does not name the list"
+  [ ! -s "$getlog" ] || fail "with-secret ran its getter with a $variant list"
+  [ ! -e "$work/never" ] || fail "with-secret started the command with a $variant list"
+  trip "$d/agent-env-tripwire" "$work/trip.out"
+  trip_says "$work/trip.out" "silent about a $variant list" "'agent-keys.list' in msg"
+  trip "$d/agent-env-tripwire" "$work/trip.out" XAI_API_KEY="$stale_xai" VT_EXTRA_NAME=x FF_EXTRA_NAME=x
+  trip_says "$work/trip.out" "drops the suffix check or the warning with a $variant list" \
+    "'XAI_API_KEY' in msg and 'agent-keys.list' in msg and 'agent-keys.list' in ctx and 'EXTRA_NAME' not in msg"
+done
+
+d="$work/bin-no-final-newline"
+dw="$work/wrap-no-final-newline"
+mkdir -p "$d" "$dw"
+cp -R "$bindir/." "$d/"
+cp -R "$recorder/." "$dw/"
+mklist no-final-newline "$d/agent-keys.list"
+cp "$d/agent-keys.list" "$dw/agent-keys.list"
+: >"$oplog"
+env "${audited_env[@]}" "$d/secret-get" xai >/dev/null || fail "secret-get refuses a list without a final newline"
+grep -qx 'managed-in-op:' "$oplog" || fail "secret-get drops the last name of a list without a final newline"
+last="$(tail -n 1 "$d/agent-keys.list")"
+env "$last=synthetic-last-90" "$dw/with-secret" xai AGENT_KEYS_TARGET probe-var "$last" "$work/var.out" ||
+  fail "with-secret refuses a list without a final newline"
+[ "$(cat "$work/var.out")" = missing ] || fail "with-secret drops the last name of a list without a final newline"
+trip "$d/agent-env-tripwire" "$work/trip.out"
+[ ! -s "$work/trip.out" ] || fail "agent-env-tripwire refuses a list without a final newline"
+[ ! -s "$pathlog" ] || fail "a case called a tool or getter found on PATH"
 
 echo "PASS: agent key flow injects one key into one command and fails closed"
