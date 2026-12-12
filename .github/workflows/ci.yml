@@ -61,6 +61,18 @@ jobs:
       - name: Badge only while the plugin is enabled; exit 0 in every case
         run: bash tests/statusline-caveman.sh
 
+  claude-settings:
+    name: Claude settings hooks and telemetry
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: No install/build hook, no duplicate hook, no OTEL entry while telemetry is off
+        run: bash tests/claude-settings-hooks.sh
+
   agent-env-guard:
     # ubuntu: sh=dash, bash 5, zsh 5; macos: sh=bash 3.2, bash 3.2, zsh 5.
     # The shell corpus fails on a missing shell or an unmeasured profile.
