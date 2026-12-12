@@ -102,7 +102,8 @@ preflight() {
 if (preflight "$sys_path" "$no_brew_prefix") 3>/dev/null; then
   fail "preflight accepted PATH=$sys_path, where sudo and chsh are the real binaries"
 fi
-if (preflight "$guard_brew:$guard:$sys_path" "$no_brew_prefix") 3>/dev/null; then
+if [ -n "$(env -i PATH="$sys_path" /bin/sh -c 'command -v zsh' || true)" ] &&
+  (preflight "$guard_brew:$guard:$sys_path" "$no_brew_prefix") 3>/dev/null; then
   fail "preflight accepted a PATH that reaches the system zsh"
 fi
 if (preflight "$base_path" "/opt/homebrew /usr/local") 3>/dev/null; then
