@@ -110,7 +110,7 @@ dotfiles/
 
 | Command      | Description |
 |--------------|-------------|
-| `backup`     | Back up every real file or directory that `link` or `copy` would write over (each tracked entry, not whole agent homes, so sessions and transcripts stay out) to a new `~/dotfiles-backup/<timestamp>/` per run |
+| `backup`     | Back up every real file or directory that `link` or `copy` would write over (each tracked entry, not whole agent homes, so sessions and transcripts stay out) to a new `~/dotfiles-backup/<timestamp>/` per run (the directory is reserved atomically before the first copy, so a run that meets a taken name, even a concurrent one, uses `<timestamp>-1`, `-2`, ...) |
 | `clean`      | Remove symlinks created by `link` (including `~/.zshenv` and `~/bin`) |
 | `link`       | Create symlinks from `config/` → `~/.config/`, `bin/` → `~/bin`, `config/git/.gitconfig`, `config/git/.gitignore` and `config/AGENTS.md` → `~/`, and tracked `config/{claude,codex,copilot}` entries → `~/.claude`, `~/.codex`, `~/.copilot` (refuses, without touching anything, when a real file or an old-layout symlink is in the way) |
 | `copy`       | Copy configs instead of symlinking (useful for containers); skill links inside agent entries are copied as the skill content they point to |
@@ -130,6 +130,8 @@ dotfiles/
 |---------------------|-------------|
 | `--dry-run`          | Print what would change without touching the filesystem |
 | `--non-interactive`  | Skip prompts (currently: the git identity prompts in `setup_git`) |
+
+Two environment variables exist only so `tests/install-sh.sh` can point `install.sh` at stand-ins; leave both unset in normal runs. `DOTFILES_BREW_PREFIXES` replaces the Homebrew prefixes (`/opt/homebrew /usr/local`) that `homebrew` searches on macOS when `brew` is not on `PATH`, and `DOTFILES_ETC_SHELLS` replaces the `/etc/shells` file that `shell` reads and appends to.
 
 > [!Note]
 >

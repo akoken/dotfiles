@@ -2,11 +2,18 @@
 
 set -Eeuo pipefail
 
-repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
-bash_bin="$BASH"
 sys_path="/usr/bin:/bin:/usr/sbin:/sbin"
+if [ -z "${INSTALL_SH_TEST_WORK:-}" ]; then
+  work="$(mktemp -d)"
+  mkdir "$work/home"
+  exec env -i INSTALL_SH_TEST_WORK="$work" HOME="$work/home" PATH="$sys_path" GIT_CONFIG_NOSYSTEM=1 \
+    "$BASH" "${BASH_SOURCE[0]}" "$@"
+fi
+work="$INSTALL_SH_TEST_WORK"
+trap 'rm -rf "$work"' EXIT
+[ "$HOME" = "$work/home" ] || { echo "FAIL: test HOME is not the temporary home" >&2; exit 1; }
+repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+bash_bin="$BASH"
 
 fail() {
   echo "FAIL: $1" >&2
@@ -30,26 +37,41 @@ printf '#!/bin/sh\n' >"$fake/bin/placeholder"
 chmod +x "$fake/bin/placeholder"
 
 exec 3>&1
+safe_sys="$work/sys"
+mkdir -p "$safe_sys"
+for dir in ${sys_path//:/ }; do
+  for tool in "$dir"/*; do
+    name="${tool##*/}"
+    case "$name" in sudo | chsh | curl | brew | zsh | zsh-*) continue ;; esac
+    [ -x "$tool" ] && [ ! -e "$safe_sys/$name" ] && ln -s "$tool" "$safe_sys/$name"
+  done
+done
+real_mkdir="$(command -v mkdir)"
+etc_shells_default="$work/etc-shells"
+printf '/bin/sh\n' >"$etc_shells_default"
 guard="$work/guard"
 guard_brew="$work/guard-brew"
 no_brew_prefix="$work/no-system-brew-prefix"
 mkdir -p "$guard" "$guard_brew" "$no_brew_prefix"
-for name in sudo chsh; do
+for name in sudo chsh curl; do
   printf '#!/bin/sh\necho "UNEXPECTED %s $*" >>"%s/guard.log"\nexit 97\n' "$name" "$work" >"$guard/$name"
   chmod +x "$guard/$name"
 done
 printf '#!/bin/sh\necho "UNEXPECTED brew $*" >>"%s/guard.log"\nexit 97\n' "$work" >"$guard_brew/brew"
 chmod +x "$guard_brew/brew"
-base_path="$guard_brew:$guard:$sys_path"
+base_path="$guard_brew:$guard:$safe_sys"
 
 preflight() {
-  local path="$1" prefixes="$2" name resolved shown="" prefix
-  for name in brew sudo chsh; do
+  local path="$1" prefixes="$2" shells="${3:-$etc_shells_default}" name resolved shown="" prefix
+  for name in brew sudo chsh curl zsh; do
     resolved="$(env -i PATH="$path" /bin/sh -c "command -v $name" || true)"
     case "$resolved" in
     "$work"/*) ;;
     "")
-      [ "$name" = brew ] || { echo "FAIL: preflight: $name does not resolve to a stand-in under PATH=$path" >&3; exit 1; }
+      case "$name" in
+      brew | zsh) ;;
+      *) echo "FAIL: preflight: $name does not resolve to a stand-in under PATH=$path" >&3; exit 1 ;;
+      esac
       ;;
     *)
       echo "FAIL: preflight: $name resolves to the real $resolved under PATH=$path" >&3
@@ -67,22 +89,35 @@ preflight() {
       ;;
     esac
   done
-  echo "    preflight:${shown//$work/\$W} DOTFILES_BREW_PREFIXES=${prefixes//$work/\$W}" >&3
+  case "$shells" in
+  "$work"/*) ;;
+  *)
+    echo "FAIL: preflight: the /etc/shells query points outside the test dir: $shells" >&3
+    exit 1
+    ;;
+  esac
+  echo "    preflight:${shown//$work/\$W} DOTFILES_BREW_PREFIXES=${prefixes//$work/\$W} DOTFILES_ETC_SHELLS=${shells//$work/\$W}" >&3
 }
 
 if (preflight "$sys_path" "$no_brew_prefix") 3>/dev/null; then
   fail "preflight accepted PATH=$sys_path, where sudo and chsh are the real binaries"
 fi
+if (preflight "$guard_brew:$guard:$sys_path" "$no_brew_prefix") 3>/dev/null; then
+  fail "preflight accepted a PATH that reaches the system zsh"
+fi
 if (preflight "$base_path" "/opt/homebrew /usr/local") 3>/dev/null; then
   fail "preflight accepted the system Homebrew prefixes"
+fi
+if (preflight "$base_path" "$no_brew_prefix" /etc/shells) 3>/dev/null; then
+  fail "preflight accepted the system /etc/shells"
 fi
 preflight "$base_path" "$no_brew_prefix"
 
 run_install() {
-  local home="$1" path="$2" prefixes="$3"
+  local home="$1" path="$2" prefixes="$3" shells="${ETC_SHELLS:-$etc_shells_default}"
   shift 3
-  preflight "$path" "$prefixes"
-  env -i HOME="$home" PATH="$path" GIT_CONFIG_NOSYSTEM=1 DOTFILES_BREW_PREFIXES="$prefixes" "$@"
+  preflight "$path" "$prefixes" "$shells"
+  env -i HOME="$home" PATH="$path" GIT_CONFIG_NOSYSTEM=1 DOTFILES_BREW_PREFIXES="$prefixes" DOTFILES_ETC_SHELLS="$shells" "$@"
 }
 
 skill_count="$(find "$fake/config/skills" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')"
@@ -123,7 +158,7 @@ write_standin_brew_prefix() {
   cat >"$1/brew" <<EOF
 #!/bin/sh
 case "\$1" in
---prefix) echo "$2" ;;
+--prefix) [ "$3" = fail ] && exit 42; echo "$2" ;;
 *) exit 0 ;;
 esac
 EOF
@@ -131,13 +166,19 @@ EOF
 }
 
 shell_case() {
-  local name="$1" with_zsh="$2" with_brew_zsh="$3"
+  local name="$1" with_zsh="$2" with_brew_zsh="$3" brew_mode="${4:-ok}" listed="${5:-0}"
   local base="$work/shell-$name"
   local bin="$base/bin" prefix="$base/prefix" home="$base/home" calls="$base/calls.log" log="$base/run.log"
+  local shells="$base/etc-shells"
   mkdir -p "$bin" "$prefix/bin" "$home/.local/share/zinit/zinit.git"
   : >"$calls"
+  printf '/bin/sh\n' >"$shells"
+  if [ "$listed" = 1 ]; then
+    printf '%s\n' "$bin/zsh" >>"$shells"
+  fi
+  cp "$shells" "$base/etc-shells.orig"
   write_standin_sudo "$bin" "$calls"
-  write_standin_brew_prefix "$bin" "$prefix"
+  write_standin_brew_prefix "$bin" "$prefix" "$brew_mode"
   if [ "$with_zsh" = 1 ]; then
     printf '#!/bin/sh\n' >"$bin/zsh"
     chmod +x "$bin/zsh"
@@ -147,9 +188,11 @@ shell_case() {
     chmod +x "$prefix/bin/zsh"
   fi
   set +e
-  run_install "$home" "$bin:$guard:$sys_path" "$no_brew_prefix" SHELL=/bin/false "$bash_bin" "$fake/install.sh" shell >"$log" 2>&1
+  ETC_SHELLS="$shells" run_install "$home" "$bin:$guard:$safe_sys" "$no_brew_prefix" SHELL=/bin/false "$bash_bin" "$fake/install.sh" shell >"$log" 2>&1
   SHELL_RC=$?
   set -e
+  cmp -s "$shells" "$base/etc-shells.orig" || fail "the shells fixture was written directly instead of through sudo tee"
+  SHELL_SHELLS="$shells"
   SHELL_CALLS="$calls"
   SHELL_LOG="$log"
   SHELL_BIN="$bin"
@@ -169,7 +212,24 @@ test_shell() {
   assert_shell_paths_exist "$SHELL_CALLS"
   grep -qF "sudo [chsh] [-s] [$SHELL_BIN/zsh]" "$SHELL_CALLS" ||
     fail "expected chsh to the existing zsh $SHELL_BIN/zsh:"$'\n'"$(cat "$SHELL_CALLS")"
+  grep -qF "sudo [tee] [-a] [$SHELL_SHELLS]" "$SHELL_CALLS" ||
+    fail "expected the zsh to be appended to the shells fixture through sudo tee:"$'\n'"$(cat "$SHELL_CALLS")"
   pass "shell falls back to the zsh on PATH when Homebrew has none"
+
+  shell_case prefix-fails 1 0 fail
+  [ "$SHELL_RC" = 0 ] || { show_log "$SHELL_LOG"; fail "install.sh shell exited $SHELL_RC when brew --prefix failed and a zsh is on PATH"; }
+  assert_shell_paths_exist "$SHELL_CALLS"
+  grep -qF "sudo [chsh] [-s] [$SHELL_BIN/zsh]" "$SHELL_CALLS" ||
+    fail "expected chsh to the zsh on PATH after brew --prefix failed:"$'\n'"$(cat "$SHELL_CALLS")"
+  grep -q 'brew --prefix failed' "$SHELL_LOG" || { show_log "$SHELL_LOG"; fail "no warning that brew --prefix failed"; }
+  pass "shell falls back to the zsh on PATH when brew --prefix fails"
+
+  shell_case listed 1 0 ok 1
+  [ "$SHELL_RC" = 0 ] || { show_log "$SHELL_LOG"; fail "install.sh shell exited $SHELL_RC with a zsh already in the shells list"; }
+  if grep -q '^sudo \[tee\]' "$SHELL_CALLS"; then
+    fail "zsh was appended to the shells list although it is already listed:"$'\n'"$(cat "$SHELL_CALLS")"
+  fi
+  pass "shell reads the shells list and does not append a zsh that is already listed"
 
   shell_case homebrew 1 1
   [ "$SHELL_RC" = 0 ] || { show_log "$SHELL_LOG"; fail "install.sh shell exited $SHELL_RC with a Homebrew zsh"; }
@@ -178,11 +238,9 @@ test_shell() {
     fail "expected chsh to the Homebrew zsh $SHELL_PREFIX/bin/zsh:"$'\n'"$(cat "$SHELL_CALLS")"
   pass "shell prefers an existing Homebrew zsh"
 
-  if PATH="$sys_path" command -v zsh >/dev/null 2>&1; then
-    echo "note: a system zsh is on $sys_path; the no-zsh refusal case is covered on runners without one"
-    return 0
-  fi
   shell_case nozsh 0 0
+  [ -z "$(env -i PATH="$SHELL_BIN:$guard:$safe_sys" /bin/sh -c 'command -v zsh' || true)" ] ||
+    fail "a zsh is reachable on the no-zsh PATH; the refusal case would not test anything"
   [ "$SHELL_RC" != 0 ] || fail "install.sh shell succeeded although no zsh exists"
   [ ! -s "$SHELL_CALLS" ] || fail "sudo was called although no zsh exists:"$'\n'"$(cat "$SHELL_CALLS")"
   pass "shell refuses, without calling sudo, when no zsh exists"
@@ -227,7 +285,7 @@ test_homebrew() {
   : >"$calls"
   write_standin_installer "$bin" "$prefix" "$calls" 1
   set +e
-  run_install "$home" "$bin:$guard:$sys_path" "$prefix" HOMEBREW_NO_AUTO_UPDATE=1 "$bash_bin" "$fake/install.sh" homebrew >"$log" 2>&1
+  run_install "$home" "$bin:$guard:$safe_sys" "$prefix" HOMEBREW_NO_AUTO_UPDATE=1 "$bash_bin" "$fake/install.sh" homebrew >"$log" 2>&1
   rc=$?
   set -e
   [ "$rc" = 0 ] || { show_log "$log"; fail "install.sh homebrew exited $rc after a fresh macOS Homebrew install"; }
@@ -246,7 +304,7 @@ test_homebrew() {
   : >"$calls"
   write_standin_installer "$bin" "$prefix" "$calls" 0
   set +e
-  run_install "$home" "$bin:$guard:$sys_path" "$prefix" HOMEBREW_NO_AUTO_UPDATE=1 "$bash_bin" "$fake/install.sh" homebrew >"$log" 2>&1
+  run_install "$home" "$bin:$guard:$safe_sys" "$prefix" HOMEBREW_NO_AUTO_UPDATE=1 "$bash_bin" "$fake/install.sh" homebrew >"$log" 2>&1
   rc=$?
   set -e
   [ "$rc" = 1 ] || { show_log "$log"; fail "install.sh homebrew exited $rc when no brew exists after the installer; expected 1"; }
@@ -283,7 +341,7 @@ PY
 git_in_home() {
   local home="$1"
   shift
-  env -i HOME="$home" XDG_CONFIG_HOME="$home/xdg" GIT_CONFIG_NOSYSTEM=1 PATH="$base_path" DOTFILES_BREW_PREFIXES="$no_brew_prefix" "$@"
+  env -i HOME="$home" XDG_CONFIG_HOME="$home/xdg" GIT_CONFIG_NOSYSTEM=1 PATH="$base_path" DOTFILES_BREW_PREFIXES="$no_brew_prefix" DOTFILES_ETC_SHELLS="$etc_shells_default" "$@"
 }
 
 test_git() {
@@ -381,6 +439,52 @@ test_backup() {
   pass "backup copies only the $expected managed entries into a new timestamped dir per run"
 }
 
+test_backup_concurrent() {
+  local base="$work/backup-race" home bin sync id rc_a rc_b pid_a pid_b dirs d
+  home="$base/home"
+  bin="$base/bin"
+  sync="$base/sync"
+  mkdir -p "$home" "$bin" "$sync"
+  printf 'machine\n' >"$home/.gitconfig"
+  printf 'machine\n' >"$home/.zshenv"
+  printf '#!/bin/sh\necho 20261212-101010\n' >"$bin/date"
+  cat >"$bin/mkdir" <<EOF
+#!/bin/sh
+if [ ! -e "$sync/\$SYNC_ID" ]; then
+  : >"$sync/\$SYNC_ID"
+  i=0
+  while [ "\$(ls "$sync" | wc -l)" -lt 2 ]; do
+    i=\$((i + 1))
+    [ \$i -le 200 ] || { : >"$base/barrier-timeout"; break; }
+    sleep 0.05
+  done
+fi
+exec "$real_mkdir" "\$@"
+EOF
+  chmod +x "$bin/date" "$bin/mkdir"
+  for id in a b; do
+    run_install "$home" "$bin:$base_path" "$no_brew_prefix" SYNC_ID="$id" "$bash_bin" "$fake/install.sh" backup >"$base/$id.log" 2>&1 &
+    eval "pid_$id=\$!"
+  done
+  set +e
+  wait "$pid_a"
+  rc_a=$?
+  wait "$pid_b"
+  rc_b=$?
+  set -e
+  [ ! -e "$base/barrier-timeout" ] || fail "the two backups never met at their first mkdir; the race was not exercised"
+  [ "$rc_a" = 0 ] && [ "$rc_b" = 0 ] ||
+    { show_log "$base/a.log"; show_log "$base/b.log"; fail "concurrent backups exited $rc_a and $rc_b"; }
+  dirs="$(find "$home/dotfiles-backup" -mindepth 1 -maxdepth 1 -exec basename {} \; | sort | tr '\n' ' ')"
+  [ "$dirs" = "20261212-101010 20261212-101010-1 " ] ||
+    fail "two concurrent backups in the same second must reserve two dirs; found: $dirs"
+  for d in 20261212-101010 20261212-101010-1; do
+    cmp -s "$home/.gitconfig" "$home/dotfiles-backup/$d/.gitconfig" || fail "$d lacks a full copy of ~/.gitconfig"
+    cmp -s "$home/.zshenv" "$home/dotfiles-backup/$d/.zshenv" || fail "$d lacks a full copy of ~/.zshenv"
+  done
+  pass "two concurrent backups in the same second each reserve their own dir"
+}
+
 test_usage() {
   local dispatch usage
   dispatch="$(awk '/^case "\$\{args\[0\]:-\}" in$/{f=1;next} f&&/^esac$/{exit} f&&/^[^ \t#].*\)$/{sub(/\)$/,""); print}' "$fake/install.sh" |
@@ -394,7 +498,7 @@ test_usage() {
 }
 
 failed=""
-for case in test_usage test_copy_skills test_shell test_homebrew test_git test_backup; do
+for case in test_usage test_copy_skills test_shell test_homebrew test_git test_backup test_backup_concurrent; do
   set +e
   (
     set -e

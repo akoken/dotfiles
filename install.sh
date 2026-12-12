@@ -659,13 +659,8 @@ managed_targets() {
 
 backup() {
   title "Backing up existing dotfiles"
-  local base="$HOME/dotfiles-backup" stamp dir n=1 target rel count=0
+  local base="$HOME/dotfiles-backup" stamp dir="" n=1 target rel count=0
   stamp="$(date +%Y%m%d-%H%M%S)"
-  dir="$base/$stamp"
-  while [ -e "$dir" ] || [ -L "$dir" ]; do
-    dir="$base/$stamp-$n"
-    n=$((n + 1))
-  done
 
   while IFS= read -r -d '' target; do
     if [ -L "$target" ] || [ ! -e "$target" ]; then
@@ -675,6 +670,19 @@ backup() {
     "$HOME"/*) rel="${target#"$HOME"/}" ;;
     *) rel="root$target" ;;
     esac
+    if [ -z "$dir" ]; then
+      dir="$base/$stamp"
+      if ((DRY_RUN)); then
+        info "[dry-run] mkdir $dir (a free name is reserved at run time)"
+      else
+        mkdir -p "$base"
+        while ! mkdir "$dir" 2>/dev/null; do
+          [ -e "$dir" ] || [ -L "$dir" ] || error "cannot create backup directory $dir"
+          dir="$base/$stamp-$n"
+          n=$((n + 1))
+        done
+      fi
+    fi
     echo "backing up $target"
     do_mkdir "$(dirname "$dir/$rel")"
     if ((DRY_RUN)); then
@@ -926,9 +934,14 @@ setup_homebrew() {
 setup_shell() {
   title "Configuring shell"
 
-  local zsh_path="" brew_zsh=""
+  local zsh_path="" brew_zsh="" brew_prefix=""
+  local etc_shells="${DOTFILES_ETC_SHELLS:-/etc/shells}"
   if command -v brew >/dev/null 2>&1; then
-    brew_zsh="$(brew --prefix)/bin/zsh"
+    if brew_prefix="$(brew --prefix)" && [ -n "$brew_prefix" ]; then
+      brew_zsh="$brew_prefix/bin/zsh"
+    else
+      warning "brew --prefix failed; looking for zsh on PATH instead"
+    fi
   fi
   if [ -n "$brew_zsh" ] && [ -f "$brew_zsh" ] && [ -x "$brew_zsh" ]; then
     zsh_path="$brew_zsh"
@@ -944,9 +957,9 @@ setup_shell() {
   fi
   info "using zsh at $zsh_path"
 
-  if ! grep -qx "$zsh_path" /etc/shells; then
-    info "adding $zsh_path to /etc/shells"
-    echo "$zsh_path" | sudo tee -a /etc/shells
+  if ! grep -qx "$zsh_path" "$etc_shells"; then
+    info "adding $zsh_path to $etc_shells"
+    echo "$zsh_path" | sudo tee -a "$etc_shells"
   fi
 
   if [[ "$SHELL" != "$zsh_path" ]]; then
