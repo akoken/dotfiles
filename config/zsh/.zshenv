@@ -10,7 +10,17 @@ export ZDOTDIR="$XDG_CONFIG_HOME/zsh"
 # HISTFILE/HISTSIZE/SAVEHIST live in .zshrc: macOS's /etc/zshrc re-assigns all
 # three after .zshenv runs, so setting them here has no effect.
 
-export DOTFILES="$(dirname "$(dirname "$(dirname "$(readlink "${(%):-%N}")")")")"
+_zshenv_path="${${(%):-%N}:A}"
+_zshenv_root="${_zshenv_path:h:h:h}"
+if [[ "$_zshenv_path" == */config/zsh/.zshenv \
+    && -f "$_zshenv_root/install.sh" \
+    && -f "$_zshenv_root/config/zsh/.zshrc" \
+    && -f "$_zshenv_root/config/zsh/.zsh_functions" ]]; then
+    export DOTFILES="$_zshenv_root"
+else
+    unset DOTFILES
+fi
+unset _zshenv_path _zshenv_root
 
 export CACHEDIR="$HOME/.local/share"
 export VIM_TMP="$HOME/.vim-tmp"
@@ -24,7 +34,7 @@ export RIPGREP_CONFIG_PATH="$HOME/.config/ripgrep/config"
 [[ -f ~/.zshenv.local ]] && source ~/.zshenv.local
 
 fpath=(
-    $DOTFILES/config/zsh/functions
+    ${DOTFILES:+$DOTFILES/config/zsh/functions}
     /usr/local/share/zsh/functions       # base autoload funcs (is-at-least, colors, add-zsh-hook, compinit)
     /usr/local/share/zsh/site-functions
     $fpath
