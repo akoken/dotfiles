@@ -110,18 +110,18 @@ dotfiles/
 
 | Command      | Description |
 |--------------|-------------|
-| `backup`     | Back up existing dotfiles to `~/dotfiles-backup/` |
+| `backup`     | Back up every real file or directory that `link` or `copy` would write over (each tracked entry, not whole agent homes, so sessions and transcripts stay out) to a new `~/dotfiles-backup/<timestamp>/` per run |
 | `clean`      | Remove symlinks created by `link` (including `~/.zshenv` and `~/bin`) |
 | `link`       | Create symlinks from `config/` → `~/.config/`, `bin/` → `~/bin`, `config/git/.gitconfig`, `config/git/.gitignore` and `config/AGENTS.md` → `~/`, and tracked `config/{claude,codex,copilot}` entries → `~/.claude`, `~/.codex`, `~/.copilot` (refuses, without touching anything, when a real file or an old-layout symlink is in the way) |
-| `copy`       | Copy configs instead of symlinking (useful for containers) |
+| `copy`       | Copy configs instead of symlinking (useful for containers); skill links inside agent entries are copied as the skill content they point to |
 | `codex-sync` | Regenerate `~/.codex/config.toml` from `config.toml` + `config.local.toml` |
 | `skills`     | Link `config/skills/` into every `config/<harness>/skills/` and `~/.claude/skills/` (also run by `link`) |
 | `hooks`      | Install `githooks/pre-commit` via `git config core.hooksPath` |
 | `mcp`        | Install the pinned MCP servers from `mcp/*` into `~/.local/share/agent-mcp/` (see [Agent Keys](#agent-keys)) |
 | `doctor`     | Read-only check that `~/.claude.json` (and its leftover copies) and `~/.copilot/mcp-config.json` hold no static Context7 credential (see [Agent Keys](#agent-keys)) |
-| `git`        | Set up Git identity and credential helper |
-| `homebrew`   | Install Homebrew and run `brew bundle` from the [Brewfile](./Brewfile) |
-| `shell`      | Set Zsh as the default shell and pre-install Zinit |
+| `git`        | Set up Git identity and credential helper in `~/.gitconfig-local`, which `config/git/.gitconfig` includes last; the tracked file is never written |
+| `homebrew`   | Install Homebrew, load it into the run's `PATH` (`/opt/homebrew` or `/usr/local` on macOS), and run `brew bundle` from the [Brewfile](./Brewfile) |
+| `shell`      | Set Zsh as the default shell (Homebrew's zsh when installed, otherwise the zsh on `PATH`, such as macOS `/bin/zsh`; stops if none exists) and pre-install Zinit |
 | `macos`      | Apply macOS system preferences (Finder, keyboard, Safari, etc.) |
 | `all`        | Run `link` → `homebrew` → `mcp` → `shell` → `git` → `macos` |
 | `help`       | Show usage |

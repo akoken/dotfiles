@@ -234,3 +234,6 @@ glog = !git log --graph --pretty=format:'%Cred%h%Creset -%C(yellow)%d%Creset %s 
 [credential "https://gist.github.com"]
 	helper =
 	helper = !/opt/homebrew/bin/gh auth git-credential
+
+[include]
+  path = ~/.gitconfig-local

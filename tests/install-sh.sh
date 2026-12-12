@@ -23,8 +23,9 @@ show_log() {
 
 fake="$work/dotfiles"
 mkdir -p "$fake/bin"
-git -C "$repo" ls-files -z -- install.sh Brewfile config |
+git -C "$repo" ls-files -z -- install.sh config |
   tar -C "$repo" --null -T - -cf - | tar -C "$fake" -xf -
+: >"$fake/Brewfile"
 printf '#!/bin/sh\n' >"$fake/bin/placeholder"
 chmod +x "$fake/bin/placeholder"
 
@@ -176,7 +177,7 @@ test_homebrew() {
   : >"$calls"
   write_standin_installer "$bin" "$prefix" "$calls" 1
   set +e
-  run_install "$home" "$bin:$sys_path" HOMEBREW_PREFIX="$prefix" "$bash_bin" "$fake/install.sh" homebrew >"$log" 2>&1
+  run_install "$home" "$bin:$sys_path" HOMEBREW_PREFIX="$prefix" HOMEBREW_NO_AUTO_UPDATE=1 "$bash_bin" "$fake/install.sh" homebrew >"$log" 2>&1
   rc=$?
   set -e
   [ "$rc" = 0 ] || { show_log "$log"; fail "install.sh homebrew exited $rc after a fresh macOS Homebrew install"; }
@@ -184,6 +185,11 @@ test_homebrew() {
   grep -qF "brew bundle --file=$fake/Brewfile" "$calls" || fail "brew bundle did not run:"$'\n'"$(cat "$calls")"
   grep -q '^fzf-install ' "$calls" || fail "fzf install did not run:"$'\n'"$(cat "$calls")"
   pass "homebrew puts a freshly installed brew on PATH for the rest of the run (Darwin stand-in)"
+
+  if [ -x /opt/homebrew/bin/brew ] || [ -x /usr/local/bin/brew ]; then
+    echo "note: a real Homebrew sits at a fixed macOS prefix on this host; the brew-still-missing case runs only on hosts without one"
+    return 0
+  fi
 
   base="$work/brew-missing"
   bin="$base/bin"
@@ -195,7 +201,7 @@ test_homebrew() {
   : >"$calls"
   write_standin_installer "$bin" "$prefix" "$calls" 0
   set +e
-  run_install "$home" "$bin:$sys_path" HOMEBREW_PREFIX="$prefix" "$bash_bin" "$fake/install.sh" homebrew >"$log" 2>&1
+  run_install "$home" "$bin:$sys_path" HOMEBREW_PREFIX="$prefix" HOMEBREW_NO_AUTO_UPDATE=1 "$bash_bin" "$fake/install.sh" homebrew >"$log" 2>&1
   rc=$?
   set -e
   [ "$rc" = 1 ] || { show_log "$log"; fail "install.sh homebrew exited $rc when no brew exists after the installer; expected 1"; }
@@ -265,6 +271,14 @@ test_git() {
   pass "git writes identity and credential helper ($helper) to ~/.gitconfig-local; tracked .gitconfig byte-identical"
 }
 
+tree_digest() {
+  (
+    cd "$1"
+    find . -type f -exec cksum {} + | sort
+    find . -type l -exec sh -c 'for l; do printf "%s -> %s\n" "$l" "$(readlink "$l")"; done' sh {} + | sort
+  )
+}
+
 test_backup() {
   local home="$work/backup-home" lhome="$work/backup-linkhome" log="$work/backup.log" p
   local dirs first second leftover expected
@@ -316,7 +330,8 @@ test_backup() {
   dirs="$(find "$home/dotfiles-backup" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')"
   [ "$dirs" = 2 ] || fail "a second backup must land in a new timestamped dir; found $dirs dir(s)"
   second="$(find "$home/dotfiles-backup" -mindepth 1 -maxdepth 1 -type d ! -path "$first")"
-  diff -r "$first" "$second" >/dev/null || fail "second backup differs from the first for an unchanged home"
+  [ "$(tree_digest "$first")" = "$(tree_digest "$second")" ] ||
+    fail "second backup differs from the first for an unchanged home"
   pass "backup copies only the $expected managed entries into a new timestamped dir per run"
 }
 
