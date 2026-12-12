@@ -5,12 +5,14 @@ set -Eeuo pipefail
 sys_path="/usr/bin:/bin:/usr/sbin:/sbin"
 if [ -z "${INSTALL_SH_TEST_WORK:-}" ]; then
   work="$(mktemp -d)"
+  trap 'rm -rf "$work"' EXIT
   mkdir "$work/home"
-  exec env -i INSTALL_SH_TEST_WORK="$work" HOME="$work/home" PATH="$sys_path" GIT_CONFIG_NOSYSTEM=1 \
-    "$BASH" "${BASH_SOURCE[0]}" "$@"
+  rc=0
+  env -i INSTALL_SH_TEST_WORK="$work" HOME="$work/home" PATH="$sys_path" GIT_CONFIG_NOSYSTEM=1 \
+    "$BASH" "${BASH_SOURCE[0]}" "$@" || rc=$?
+  exit "$rc"
 fi
 work="$INSTALL_SH_TEST_WORK"
-trap 'rm -rf "$work"' EXIT
 [ "$HOME" = "$work/home" ] || { echo "FAIL: test HOME is not the temporary home" >&2; exit 1; }
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 bash_bin="$BASH"
@@ -22,6 +24,7 @@ fail() {
 
 pass() {
   echo "PASS: $1"
+  printf '%s\n' "$1" >>"$work/passes"
 }
 
 show_log() {
@@ -486,6 +489,22 @@ EOF
   pass "two concurrent backups in the same second each reserve their own dir"
 }
 
+test_refused_start() {
+  local caller="$work/caller-dir" log="$work/refused.log" rc
+  mkdir -p "$caller/home"
+  printf 'keep\n' >"$caller/marker"
+  set +e
+  env -i INSTALL_SH_TEST_WORK="$caller" HOME="$work/not-the-caller-home" PATH="$sys_path" \
+    "$bash_bin" "$repo/tests/install-sh.sh" >"$log" 2>&1
+  rc=$?
+  set -e
+  [ "$rc" = 1 ] || { show_log "$log"; fail "a start with a foreign HOME exited $rc; expected 1"; }
+  grep -q 'test HOME is not the temporary home' "$log" || { show_log "$log"; fail "a start with a foreign HOME was not refused"; }
+  [ -f "$caller/marker" ] && [ -d "$caller/home" ] ||
+    fail "a refused start removed the directory passed in through INSTALL_SH_TEST_WORK"
+  pass "a refused start leaves a caller's directory in place"
+}
+
 test_usage() {
   local dispatch usage
   dispatch="$(awk '/^case "\$\{args\[0\]:-\}" in$/{f=1;next} f&&/^esac$/{exit} f&&/^[^ \t#].*\)$/{sub(/\)$/,""); print}' "$fake/install.sh" |
@@ -499,7 +518,7 @@ test_usage() {
 }
 
 failed=""
-for case in test_usage test_copy_skills test_shell test_homebrew test_git test_backup test_backup_concurrent; do
+for case in test_refused_start test_usage test_copy_skills test_shell test_homebrew test_git test_backup test_backup_concurrent; do
   set +e
   (
     set -e
@@ -511,4 +530,24 @@ for case in test_usage test_copy_skills test_shell test_homebrew test_git test_b
 done
 [ ! -s "$work/guard.log" ] || fail "a guard stand-in was called:"$'\n'"$(cat "$work/guard.log")"
 [ -z "$failed" ] || fail "install.sh behaviour:$failed"
+required_passes=(
+  "a refused start leaves a caller's directory in place"
+  "usage() lists every dispatcher command"
+  "copy delivers"
+  "shell falls back to the zsh on PATH when Homebrew has none"
+  "shell falls back to the zsh on PATH when brew --prefix fails"
+  "shell reads the shells list and does not append a zsh that is already listed"
+  "shell prefers an existing Homebrew zsh"
+  "shell refuses, without calling sudo, when no zsh exists"
+  "homebrew puts a freshly installed brew on PATH for the rest of the run"
+  "homebrew stops with an error when brew is still missing after the installer"
+  "git writes identity and credential helper"
+  "backup copies only the"
+  "two concurrent backups in the same second each reserve their own dir"
+)
+missing=""
+for marker in "${required_passes[@]}"; do
+  grep -qF -- "$marker" "$work/passes" 2>/dev/null || missing="$missing"$'\n'"  $marker"
+done
+[ -z "$missing" ] || fail "these cases did not run to their PASS line (skipped or returned early):$missing"
 echo "PASS: install.sh behaviour"
