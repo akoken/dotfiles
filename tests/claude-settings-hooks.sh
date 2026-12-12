@@ -50,8 +50,15 @@ JQ
 )
 
 check() {
-  local problems
+  local problems shape status
   [ -f "$1" ] || { echo "missing file: $1"; return 1; }
+  status=0
+  shape=$(jq -es 'length == 1 and (.[0] | type == "object")' "$1" 2>&1) || status=$?
+  case "$status" in
+    0) ;;
+    1) echo "not exactly one JSON object: $1"; return 1 ;;
+    *) echo "jq failed on $1: $shape"; return 1 ;;
+  esac
   problems=$(jq -r "$filter" "$1" 2>&1) || { echo "jq failed on $1: $problems"; return 1; }
   [ -z "$problems" ] || { printf '%s\n' "$problems"; return 1; }
 }
@@ -120,6 +127,16 @@ expect_fail "OTEL entry while telemetry is unset" "$(variant otel-unset 'del(.en
 printf '{' >"$work/broken.json"
 expect_fail "unparsable settings" "$work/broken.json" "jq failed"
 expect_fail "missing settings" "$work/absent.json" "missing file"
+: >"$work/empty.json"
+expect_fail "empty settings file" "$work/empty.json" "not exactly one JSON object"
+printf '  \n\t\n' >"$work/blank.json"
+expect_fail "whitespace-only settings file" "$work/blank.json" "not exactly one JSON object"
+echo null >"$work/null.json"
+expect_fail "null instead of an object" "$work/null.json" "not exactly one JSON object"
+echo '[]' >"$work/array.json"
+expect_fail "array instead of an object" "$work/array.json" "not exactly one JSON object"
+printf '{}\n{}\n' >"$work/two.json"
+expect_fail "two JSON documents" "$work/two.json" "not exactly one JSON object"
 
 out=$(check "$target") || fail "$target:
 $out"
