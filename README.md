@@ -113,7 +113,7 @@ dotfiles/
 | `backup`     | Back up existing dotfiles to `~/dotfiles-backup/` |
 | `clean`      | Remove symlinks created by `link` (including `~/.zshenv` and `~/bin`) |
 | `link`       | Create symlinks from `config/` → `~/.config/`, `bin/` → `~/bin`, `config/git/.gitconfig`, `config/git/.gitignore` and `config/AGENTS.md` → `~/`, and tracked `config/{claude,codex,copilot}` entries → `~/.claude`, `~/.codex`, `~/.copilot` (refuses, without touching anything, when a real file or an old-layout symlink is in the way) |
-| `copy`       | Copy configs instead of symlinking (useful for containers); `DOTFILES` stays unset there, since a copied `~/.zshenv` points at no checkout |
+| `copy`       | Copy configs instead of symlinking (useful for containers); `DOTFILES` stays unset there, since a copied `~/.zshenv` resolves into no dotfiles tree |
 | `codex-sync` | Regenerate `~/.codex/config.toml` from `config.toml` + `config.local.toml` |
 | `skills`     | Link `config/skills/` into every `config/<harness>/skills/` and `~/.claude/skills/` (also run by `link`) |
 | `hooks`      | Install `githooks/pre-commit` via `git config core.hooksPath` |
@@ -355,7 +355,10 @@ behaves the same.
    Never add an `export` of the key anywhere, and never pass it as a command
    line flag. Machine-local wrappers in `~/.zsh_functions.local` follow the
    same rule: `config/zsh/.zsh_functions.local.example` shows the prefix
-   assignment form (`VAR=value cmd`) for a local model server and client.
+   assignment form in front of the external program (`VAR=value command \tool`)
+   for a local model server and client. `command \` matters: before a shell
+   function of the same name, zsh with `POSIX_BUILTINS` keeps the assignments
+   exported in the calling shell.
 4. Extend `tests/agent-keys.sh` for the new consumer.
 
 ### Residual risks
@@ -614,7 +617,7 @@ The shell environment is managed through [Zinit](https://github.com/zdharma-cont
 
 | File               | Purpose |
 |--------------------|---------|
-| `.zshenv`          | Sets `XDG_CONFIG_HOME`, `EDITOR`, `DOTFILES` (the checkout `~/.zshenv` links into, absolute; unset when `~/.zshenv` is a copy), history, and PATH |
+| `.zshenv`          | Sets `XDG_CONFIG_HOME`, `ZDOTDIR`, `EDITOR`, `DOTFILES` (the absolute root of the dotfiles tree `.zshenv` resolves into, checked by its `install.sh`, `config/zsh/.zshrc` and `config/zsh/.zsh_functions`; unset when `~/.zshenv` is a copy) and `fpath`; history and `PATH` are set in `.zshrc` |
 | `.zshrc`           | Loads plugins, completions, key bindings, and tool integrations |
 | `.zsh_aliases`     | Shell, git, tmux, and tool aliases |
 | `.zsh_functions`   | Helper functions (`g`, `md`, `docker open/close/flush`, etc.); `prepend_path` ignores relative and missing directories; sources `~/.zsh_functions.local` |

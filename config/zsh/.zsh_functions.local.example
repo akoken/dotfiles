@@ -7,10 +7,13 @@
 # it; .zsh_functions sources it automatically if present.
 #
 # A key or token goes only into the environment of the one process that needs
-# it, through a prefix assignment (`VAR=value cmd`): never on the command line
-# (`--api-key ...` is visible to `ps`) and never `export`ed (every later
-# command in that shell would inherit it). local_llm_server and local_claude
-# below show both sides of a local model setup in that form.
+# it, through a prefix assignment in front of `command \<tool>`
+# (`VAR=value command \tool`): never on the command line (`--api-key ...` is
+# visible to `ps`) and never `export`ed (every later command in that shell
+# would inherit it). `command \` selects the external program; in front of a
+# shell function of the same name, zsh with POSIX_BUILTINS set would keep the
+# prefix assignments exported in the calling shell. local_llm_server and
+# local_claude below show both sides of a local model setup in that form.
 
 q36_mlx() {
     cd ~/mlx_projects
@@ -40,7 +43,7 @@ q38_mlx() {
 
 local_llm_server() {
     LLAMA_API_KEY="${LOCAL_API_KEY}" \
-    llama-server --model "${1:?usage: local_llm_server <model-path>}" \
+    command \llama-server --model "${1:?usage: local_llm_server <model-path>}" \
       --host 127.0.0.1 --port 8081
 }
 
@@ -48,5 +51,5 @@ local_claude() {
     ANTHROPIC_BASE_URL=http://127.0.0.1:8081 \
     ANTHROPIC_AUTH_TOKEN="${LOCAL_API_KEY}" \
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
-    claude --model "${LOCAL_MODEL_NAME:?set LOCAL_MODEL_NAME}" "$@"
+    command \claude --model "${LOCAL_MODEL_NAME:?set LOCAL_MODEL_NAME}" "$@"
 }

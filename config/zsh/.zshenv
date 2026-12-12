@@ -11,12 +11,16 @@ export ZDOTDIR="$XDG_CONFIG_HOME/zsh"
 # three after .zshenv runs, so setting them here has no effect.
 
 _zshenv_path="${${(%):-%N}:A}"
-if [[ "$_zshenv_path" == */config/zsh/.zshenv ]]; then
-    export DOTFILES="${_zshenv_path:h:h:h}"
+_zshenv_root="${_zshenv_path:h:h:h}"
+if [[ "$_zshenv_path" == */config/zsh/.zshenv \
+    && -f "$_zshenv_root/install.sh" \
+    && -f "$_zshenv_root/config/zsh/.zshrc" \
+    && -f "$_zshenv_root/config/zsh/.zsh_functions" ]]; then
+    export DOTFILES="$_zshenv_root"
 else
     unset DOTFILES
 fi
-unset _zshenv_path
+unset _zshenv_path _zshenv_root
 
 export CACHEDIR="$HOME/.local/share"
 export VIM_TMP="$HOME/.vim-tmp"
