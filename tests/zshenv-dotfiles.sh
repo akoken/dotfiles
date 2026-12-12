@@ -9,7 +9,7 @@ trap 'rm -rf "$work"' EXIT
 
 fail() {
   echo "FAIL: $1" >&2
-  for f in "${log:-}" "${err:-}"; do
+  for f in "${log:-}" "${err:-}" "${audit:-}"; do
     [ -n "$f" ] && [ -s "$f" ] && sed "s|^|  $(basename "$f"): |" "$f" >&2
   done
   exit 1
@@ -40,6 +40,7 @@ new_case() {
   log="$work/$1/log"
   err="$work/$1/err"
   zdotdir=""
+  audit=""
   mkdir -p "$home/.local/share/zinit/zinit.git" "$out"
   : >"$log"
   : >"$err"
@@ -55,6 +56,17 @@ run_zsh() {
   fi
 }
 
+audit_fpath() {
+  local dirs=() d
+  audit="$work/$name/compaudit"
+  while IFS= read -r d; do dirs+=("$d"); done <"$out/fpath"
+  env -i PATH="$base_path" zsh -fc '
+    fpath=("$@")
+    autoload -Uz compaudit
+    compaudit 2>/dev/null | while IFS= read -r d; do ls -ld -- "$d"; done
+  ' zsh "${dirs[@]}" >"$audit" 2>&1 || true
+}
+
 probe() {
   run_zsh -i '
     print -r -- "${DOTFILES-__unset__}" >"$OUT/dotfiles"
@@ -62,7 +74,10 @@ probe() {
     print -rl -- $fpath >"$OUT/fpath"
   ' >>"$log" 2>"$err" || fail "$name: interactive zsh exited non-zero"
   [ -f "$out/dotfiles" ] || fail "$name: interactive zsh did not reach the probe"
-  [ ! -s "$err" ] || fail "$name: interactive zsh startup wrote to stderr"
+  if [ -s "$err" ]; then
+    audit_fpath
+    fail "$name: interactive zsh startup wrote to stderr"
+  fi
   run_zsh -du 'print -r -- "${DOTFILES-__unset__}" >"$OUT/dotfiles-nounset"' >>"$log" 2>"$err" \
     || fail "$name: zsh -du exited non-zero"
   [ ! -s "$err" ] || fail "$name: zsh -du (nounset) startup wrote to stderr"
