@@ -77,6 +77,11 @@ jobs:
       - name: Install zsh
         if: runner.os == 'Linux'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq zsh
+      - name: Drop group and other write from fpath dirs compaudit rejects
+        if: runner.os == 'Linux'
+        run: |
+          zsh -fc 'autoload -Uz compaudit; compaudit' | xargs -r -d '\n' sudo chmod go-w --
+          zsh -fc 'autoload -Uz compaudit; compaudit'
       - name: No relative DOTFILES, PATH or fpath entry in a temporary HOME
         run: bash tests/zshenv-dotfiles.sh
 
