@@ -63,6 +63,9 @@ case "$verb" in
       exit 1
     fi
     cp -R "$1" "${2#*:}"
+    if [[ -n "${FAKE_CP_KILL_HOST:-}" ]]; then
+      kill -KILL "$PPID"
+    fi
     ;;
   *)
     echo "fake sbx: unsupported verb $verb" >&2
@@ -111,6 +114,29 @@ open(my $fh, "<&=", $ARGV[0]) or die "fake flock: fd $ARGV[0]: $!\n";
 flock($fh, LOCK_EX) or die "fake flock: $!\n";
 FAKE
 fi
+
+mkdir -p "$work/pyhook"
+cat >"$work/pyhook/sitecustomize.py" <<'FAKE'
+import os
+import pathlib
+import time
+
+gate = os.environ.get("FAKE_PY_PAUSE")
+if gate:
+    original = pathlib.Path.write_text
+
+    def write_text(self, *args, **kwargs):
+        paused = os.path.join(gate, "paused")
+        if not os.path.exists(paused):
+            open(paused, "w").close()
+            for _ in range(300):
+                if os.path.exists(os.path.join(gate, "resume")):
+                    break
+                time.sleep(0.1)
+        return original(self, *args, **kwargs)
+
+    pathlib.Path.write_text = write_text
+FAKE
 
 for tool in claude codex; do
   printf '#!/bin/sh\necho "%s 0.0.0 (fake)"\n' "$tool" >"$work/bin/$tool"
@@ -434,6 +460,78 @@ for agent in claude codex; do
   assert_unchanged "$q" "a $agent sync with a scan error"
   assert_no_side_effects "$q"
   [[ ! -s "$q/run.copies" ]] || fail "$agent sync sent an archive to the sandbox after a scan error"
+done
+
+for agent in claude codex; do
+  l="$work/$agent-host-killed-after-upload"
+  "make_${agent}_case" "$l"
+  run_sync "$l" "$agent" fail FAKE_CP_KILL_HOST=1
+  [[ -s "$l/run.copies" ]] || fail "the killed $agent run made no upload"
+  cp "$l/run.copies" "$l/killed.copies"
+  run_sync "$l" "$agent" ok
+  while IFS= read -r copied; do
+    [[ ! -e "$copied" && ! -e "${copied%/*}" ]] || fail "upload of the killed $agent run left in the sandbox: ${copied%/*}"
+  done <"$l/killed.copies"
+  assert_no_side_effects "$l"
+done
+
+make_codex_source() {
+  local home="$1"
+  local tag="$2"
+  mkdir -p "$home/.codex/skills/demo"
+  printf 'model = "%s"\n\n[mcp_servers.node_repl]\ncommand = "%s"\n' "$tag" "$tag" >"$home/.codex/config.toml"
+  printf '%s\n' "$tag" >"$home/.codex/instructions.md"
+  printf 'skill %s\n' "$tag" >"$home/.codex/skills/demo/SKILL.md"
+}
+
+codex_tree_source() {
+  local xs="$1"
+  local tag
+  tag="$(cat "$xs/instructions.md")"
+  [[ "$(cat "$xs/skills/demo/SKILL.md")" == "skill $tag" ]] || return 1
+  [[ "$(grep '^model' "$xs/config.toml")" == "model = \"$tag\"" ]] || return 1
+  grep -q '^# node_repl disabled in Docker Sandbox$' "$xs/config.toml" || return 1
+  if grep -q '^command' "$xs/config.toml"; then
+    return 1
+  fi
+  printf '%s\n' "$tag"
+}
+
+for n in 2 3; do
+  m="$work/codex-concurrent-$n"
+  mkdir -p "$m/sandbox/.codex" "$m/gate"
+  printf 'SANDBOX auth\n' >"$m/sandbox/.codex/auth.json"
+  printf 'model = "sandbox"\n' >"$m/sandbox/.codex/config.toml"
+  tags=(a b c)
+  tags=("${tags[@]:0:n}")
+  for tag in "${tags[@]}"; do
+    make_codex_source "$m/host-$tag" "$tag"
+  done
+  run_sync_as a "$m" codex ok HOME="$m/host-a" PYTHONPATH="$work/pyhook" FAKE_PY_PAUSE="$m/gate" &
+  pids=("$!")
+  wait_for "$m/gate/paused" 100 || fail "codex caller a did not reach the config.toml rewrite"
+  for tag in "${tags[@]:1}"; do
+    run_sync_as "$tag" "$m" codex ok HOME="$m/host-$tag" &
+    pids+=("$!")
+    for ((i = 0; i < 30; i++)); do
+      kill -0 "$!" 2>/dev/null || break
+      sleep 0.1
+    done
+  done
+  : >"$m/gate/resume"
+  for pid in "${pids[@]}"; do
+    wait "$pid" || fail "one of $n concurrent codex syncs from different sources failed"
+  done
+  codex_tree_source "$m/sandbox/.codex" >/dev/null || {
+    printf 'config.toml: %s\ninstructions.md: %s\nskills/demo/SKILL.md: %s\n' \
+      "$(tr '\n' ' ' <"$m/sandbox/.codex/config.toml")" "$(cat "$m/sandbox/.codex/instructions.md")" \
+      "$(cat "$m/sandbox/.codex/skills/demo/SKILL.md")" >&2
+    fail "$n concurrent codex syncs exited 0 but left a tree that mixes sources"
+  }
+  [[ "$(cat "$m/sandbox/.codex/auth.json")" == "SANDBOX auth" ]] || fail "sandbox codex auth.json changed"
+  for tag in "${tags[@]}"; do
+    assert_no_side_effects "$m" "$tag"
+  done
 done
 
 echo "PASS: sbx-sync copies only approved config, keeps sandbox state, serializes syncs and rolls back failed placements"

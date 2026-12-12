@@ -45,6 +45,7 @@ mode="$1"
 dest="$2"
 shift 2
 work="$dest.sbx-sync"
+uploads="${TMPDIR:-/tmp}"
 rollback() {
   trap "" INT TERM HUP
   for marker in "$work/absent"/* "$work/absent"/.[!.]* "$work/absent"/..?*; do
@@ -65,13 +66,33 @@ fi
 exec 9<"${dest%/*}"
 flock 9
 if [ -e "$work/journal" ]; then
-  echo "Rolling back an interrupted sync of $dest"
+  echo "Rolling back an interrupted sync of $dest" >&2
   rollback
 fi
 rm -rf "$work"
-[ "$mode" = apply ] || exit 0
+case "$mode" in
+  recover)
+    for upload in "$uploads"/sbx-sync-upload.*; do
+      [ -d "$upload" ] && printf 'stale %s\n' "$upload"
+    done
+    if [ -n "$1" ]; then
+      printf 'upload %s\n' "$(mktemp -d "$uploads/sbx-sync-upload.$1.XXXXXX")"
+    fi
+    exit 0
+    ;;
+  reap)
+    for upload do
+      case "${upload#"$uploads"/sbx-sync-upload.}" in
+        "$upload" | */*) continue ;;
+      esac
+      rm -rf "$upload"
+    done
+    exit 0
+    ;;
+esac
 upload="$1"
-shift
+transform="$2"
+shift 2
 finish() {
   status=$?
   trap "" INT TERM HUP
@@ -85,6 +106,31 @@ trap finish EXIT
 trap "exit 130" INT TERM HUP
 mkdir "$work" "$work/stage" "$work/old" "$work/absent"
 tar -C "$work/stage" -xf "$upload/archive.tar"
+if [ "$transform" = codex-mcp ] && [ -f "$work/stage/config.toml" ]; then
+  python3 - "$work/stage/config.toml" <<'PY'
+from pathlib import Path
+import re
+import sys
+
+p = Path(sys.argv[1])
+s = p.read_text()
+
+for name in ["node_repl", "MCP_DOCKER"]:
+    s = re.sub(
+        rf"\n?\[mcp_servers\.{re.escape(name)}\][\s\S]*?(?=\n\[[^\]]+\]|\Z)",
+        f"\n# {name} disabled in Docker Sandbox\n",
+        s,
+    )
+
+    s = re.sub(
+        rf"\n?\[mcp_servers\.{re.escape(name)}\.env\][\s\S]*?(?=\n\[[^\]]+\]|\Z)",
+        "\n",
+        s,
+    )
+
+p.write_text(s)
+PY
+fi
 mkdir -p "$dest"
 : >"$work/journal"
 for top do
@@ -99,36 +145,9 @@ rm -f "$work/journal"
 REMOTE
 )"
 
-disable_unsupported_codex_mcp() {
-  sbx exec "$SANDBOX" -- sh -lc '
-    python3 - <<PY
-from pathlib import Path
-import re
-
-p = Path.home() / ".codex/config.toml"
-
-if p.exists():
-    s = p.read_text()
-
-    for name in ["node_repl", "MCP_DOCKER"]:
-        s = re.sub(
-            rf"\n?\[mcp_servers\.{re.escape(name)}\][\s\S]*?(?=\n\[[^\]]+\]|\Z)",
-            f"\n# {name} disabled in Docker Sandbox\n",
-            s,
-        )
-
-        s = re.sub(
-            rf"\n?\[mcp_servers\.{re.escape(name)}\.env\][\s\S]*?(?=\n\[[^\]]+\]|\Z)",
-            "\n",
-            s,
-        )
-
-    p.write_text(s)
-PY
-  '
-}
-
-# sync_dir_into_sandbox <src> <dest> <name> <only|except> [entries or patterns...]
+# sync_dir_into_sandbox <src> <dest> <name> <none|codex-mcp> <only|except> [entries or patterns...]
+#   codex-mcp: the copied config.toml has the node_repl and MCP_DOCKER MCP servers
+#              disabled before it is placed.
 #   only:   just the named top-level entries of <src> are copied.
 #   except: every top-level entry of <src> is copied except those matching the
 #           tar --exclude patterns.
@@ -137,8 +156,10 @@ PY
 #   error stops the sync before the sandbox is touched. The copied top-level
 #   entries replace the sandbox's own in one step that is rolled back on failure,
 #   so state the sandbox wrote itself (auth, sessions) survives. Recovery of an
-#   interrupted sync and the placement run under one flock in the sandbox, and
-#   recovery runs even when nothing is left to copy.
+#   interrupted sync, the config.toml rewrite and the placement run under one
+#   flock in the sandbox, and recovery runs even when nothing is left to copy.
+#   Upload directories carry the host process id; the next run removes those
+#   whose process is gone.
 is_approved() {
   local root
   for root in ${APPROVED_ROOTS[@]+"${APPROVED_ROOTS[@]}"}; do
@@ -308,10 +329,16 @@ sync_dir_into_sandbox() {
   local src="$1"
   local dest="$2"
   local name="$3"
-  shift 3
+  local transform="$4"
+  shift 4
 
   local tar_cmd
   local host_archive
+  local owner=""
+  local recovered
+  local line
+  local pid
+  local stale=()
 
   select_entries "$src" "$dest" "$name" "$@"
 
@@ -326,20 +353,39 @@ sync_dir_into_sandbox() {
     chmod 0644 "$host_archive"
   fi
 
-  sbx exec "$SANDBOX" -- sh -c "$REMOTE_SYNC" sh recover "$dest"
+  if [[ ${#TOPS[@]} -gt 0 ]]; then
+    owner="$$"
+  fi
+  recovered="$(sbx exec "$SANDBOX" -- sh -c "$REMOTE_SYNC" sh recover "$dest" "$owner")"
+  while IFS= read -r line; do
+    case "$line" in
+      "stale "*)
+        pid="${line##*/sbx-sync-upload.}"
+        pid="${pid%%.*}"
+        if [[ "$pid" =~ ^[0-9]+$ ]] && ! ps -p "$pid" >/dev/null 2>&1; then
+          stale+=("${line#stale }")
+        fi
+        ;;
+      "upload "*)
+        SANDBOX_UPLOAD="${line#upload }"
+        ;;
+    esac
+  done <<<"$recovered"
+  if [[ ${#stale[@]} -gt 0 ]]; then
+    sbx exec "$SANDBOX" -- sh -c "$REMOTE_SYNC" sh reap "$dest" "${stale[@]}"
+  fi
 
   if [[ ${#TOPS[@]} -eq 0 ]]; then
     echo "Nothing to sync from $src"
     return 0
   fi
 
-  SANDBOX_UPLOAD="$(sbx exec "$SANDBOX" -- mktemp -d)"
   if [[ "$SANDBOX_UPLOAD" != /* ]]; then
     echo "Cannot create an upload directory in sandbox $SANDBOX"
     exit 1
   fi
   sbx cp "$host_archive" "$SANDBOX:$SANDBOX_UPLOAD/archive.tar"
-  sbx exec "$SANDBOX" -- sh -c "$REMOTE_SYNC" sh apply "$dest" "$SANDBOX_UPLOAD" "${TOPS[@]}"
+  sbx exec "$SANDBOX" -- sh -c "$REMOTE_SYNC" sh apply "$dest" "$SANDBOX_UPLOAD" "$transform" "${TOPS[@]}"
   SANDBOX_UPLOAD=""
 }
 
@@ -350,13 +396,12 @@ case "$AGENT" in
     # config.toml; machine state - sessions, sqlite databases, logs, history,
     # auth, caches, plugins, memories, runtime sockets and locks - stays out,
     # and the sandbox keeps its own.
-    sync_dir_into_sandbox "$HOME/.codex" "$REMOTE_HOME/.codex" "codex-home" except \
+    sync_dir_into_sandbox "$HOME/.codex" "$REMOTE_HOME/.codex" "codex-home" codex-mcp except \
       './sessions' './archived_sessions' './log' './logs' './history.jsonl' './auth.json' \
       './sqlite' './*.sqlite' './*.sqlite-shm' './*.sqlite-wal' \
       './session_index.jsonl' './*history*' './dictation-history' './shell_snapshots' \
       './tmp' './ipc' './installation_id' './.codex-global-state.json*' './..codex-global-state*' \
       './cache' './plugins' './memories' './process_manager' './thread-writer-locks'
-    disable_unsupported_codex_mcp
 
     sbx exec "$SANDBOX" -- sh -lc '
       echo "HOME=$HOME"
@@ -374,7 +419,7 @@ case "$AGENT" in
 
   claude)
     # ~/.claude is Claude Code's native home (real directory, repo links inside).
-    sync_dir_into_sandbox "$HOME/.claude" "$REMOTE_HOME/.claude" "claude-home" only \
+    sync_dir_into_sandbox "$HOME/.claude" "$REMOTE_HOME/.claude" "claude-home" none only \
       CLAUDE.md settings.json statusline-command.sh skills agents commands hooks
 
     sbx exec "$SANDBOX" -- sh -lc '
