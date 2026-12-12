@@ -157,8 +157,8 @@ REMOTE
 #   so state the sandbox wrote itself (auth, sessions) survives. Recovery of an
 #   interrupted sync, the config.toml rewrite and the placement run under one
 #   flock in the sandbox, and recovery runs even when nothing is left to copy.
-#   Upload directories carry the host process id; the next run removes those
-#   whose process is gone.
+#   Upload directories carry the host process id; a later run removes one once
+#   that recorded process id no longer appears in the host's process table.
 is_approved() {
   local root
   for root in ${APPROVED_ROOTS[@]+"${APPROVED_ROOTS[@]}"}; do
