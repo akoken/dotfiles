@@ -11,7 +11,93 @@ fi
 
 REMOTE_HOME="$(sbx exec "$SANDBOX" -- sh -lc 'printf "%s" "$HOME"')"
 WORK_DIR="$(mktemp -d)"
-trap 'rm -rf "$WORK_DIR"' EXIT
+SANDBOX_WORK_PENDING=""
+
+cleanup() {
+  rm -rf "$WORK_DIR"
+  if [[ -n "$SANDBOX_WORK_PENDING" ]]; then
+    sbx exec "$SANDBOX" -- sh -c '[ -e "$1/journal" ] || rm -rf "$1"' sh "$SANDBOX_WORK_PENDING" >/dev/null 2>&1 || true
+  fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM HUP
+
+SCRIPT_REPO="$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd -P)"
+CONFIG_ROOT=""
+if [[ -f "$SCRIPT_REPO/install.sh" && -d "$SCRIPT_REPO/config/claude" ]]; then
+  CONFIG_ROOT="$SCRIPT_REPO/config"
+fi
+
+GLOBAL_EXCLUDES=('._*' '.DS_Store' '__MACOSX' '.codex' '.tmp' 'vendor_imports' '.trash')
+WALK_PRUNE=()
+for pattern in "${GLOBAL_EXCLUDES[@]}"; do
+  [[ ${#WALK_PRUNE[@]} -eq 0 ]] || WALK_PRUNE+=(-o)
+  WALK_PRUNE+=(-name "$pattern")
+done
+
+REMOTE_ROLLBACK="$(cat <<'REMOTE'
+rollback() {
+  trap "" INT TERM HUP
+  for marker in "$work/absent"/* "$work/absent"/.[!.]* "$work/absent"/..?*; do
+    [ -e "$marker" ] || continue
+    rm -rf "$dest/${marker##*/}"
+  done
+  for old in "$work/old"/* "$work/old"/.[!.]* "$work/old"/..?*; do
+    [ -e "$old" ] || [ -L "$old" ] || continue
+    rm -rf "$dest/${old##*/}"
+    mv "$old" "$dest/${old##*/}"
+  done
+  rm -f "$work/journal"
+}
+REMOTE
+)"
+
+REMOTE_PREPARE="$REMOTE_ROLLBACK
+$(cat <<'REMOTE'
+set -e
+dest="$1"
+work="$2"
+if [ -e "$work/journal" ]; then
+  echo "Rolling back an interrupted sync of $dest"
+  rollback
+fi
+rm -rf "$work"
+mkdir -p "$work"
+REMOTE
+)"
+
+REMOTE_APPLY="$REMOTE_ROLLBACK
+$(cat <<'REMOTE'
+set -e
+dest="$1"
+work="$2"
+shift 2
+finish() {
+  status=$?
+  trap "" INT TERM HUP
+  if [ -e "$work/journal" ]; then
+    rollback
+  fi
+  rm -rf "$work"
+  exit "$status"
+}
+trap finish EXIT
+trap "exit 130" INT TERM HUP
+mkdir "$work/stage" "$work/old" "$work/absent"
+tar -C "$work/stage" -xf "$work/archive.tar"
+mkdir -p "$dest"
+: >"$work/journal"
+for top do
+  if [ -e "$dest/$top" ] || [ -L "$dest/$top" ]; then
+    mv "$dest/$top" "$work/old/$top"
+  else
+    : >"$work/absent/$top"
+  fi
+  mv "$work/stage/$top" "$dest/$top"
+done
+rm -f "$work/journal"
+REMOTE
+)"
 
 disable_unsupported_codex_mcp() {
   sbx exec "$SANDBOX" -- sh -lc '
@@ -44,10 +130,79 @@ PY
 
 # sync_dir_into_sandbox <src> <dest> <name> <only|except> [entries or patterns...]
 #   only:   just the named top-level entries of <src> are copied.
-#   except: everything in <src> is copied except the tar --exclude patterns.
-#   Symlinks are dereferenced on the host and only the top-level entries present
-#   in the archive are replaced in the sandbox, so state the sandbox wrote itself
-#   (auth, sessions) survives.
+#   except: every top-level entry of <src> is copied except those matching the
+#           tar --exclude patterns.
+#   Symlinks are followed only to targets inside a copied top-level entry or the
+#   repository's config directory; other links are skipped with a warning. The
+#   copied top-level entries replace the sandbox's own in one step that is rolled
+#   back on failure, so state the sandbox wrote itself (auth, sessions) survives.
+is_approved() {
+  local root
+  for root in ${APPROVED_ROOTS[@]+"${APPROVED_ROOTS[@]}"}; do
+    if [[ "$1" == "$root" || "$1" == "$root"/* ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+list_path() {
+  local rel="$1"
+  local abs="$WALK_SRC/${rel#./}"
+  local target
+  local seen
+
+  if [[ -L "$abs" ]]; then
+    if ! target="$(realpath "$abs" 2>/dev/null)"; then
+      echo "Skipping dangling link: $abs"
+      WALK_ADDED=0
+      return 0
+    fi
+    if ! is_approved "$target"; then
+      echo "Skipping link outside the synced config: $abs -> $target"
+      WALK_ADDED=0
+      return 0
+    fi
+    if [[ -d "$target" ]]; then
+      for seen in ${WALK_STACK[@]+"${WALK_STACK[@]}"}; do
+        if [[ "$seen" == "$target" || "$seen" == "$target"/* ]]; then
+          echo "Skipping link loop: $abs -> $target"
+          WALK_ADDED=0
+          return 0
+        fi
+      done
+      printf '%s\0' "$rel" >>"$WALK_LIST"
+      WALK_STACK+=("$target")
+      list_children "$rel"
+      unset 'WALK_STACK[${#WALK_STACK[@]}-1]'
+      WALK_ADDED=1
+      return 0
+    fi
+  fi
+
+  printf '%s\0' "$rel" >>"$WALK_LIST"
+  if [[ -d "$abs" && ! -L "$abs" ]]; then
+    list_children "$rel"
+  fi
+  WALK_ADDED=1
+}
+
+list_children() {
+  local rel="$1"
+  local abs="$WALK_SRC/${rel#./}"
+  local path
+  local child
+
+  while IFS= read -r -d '' path; do
+    child="$rel/${path#"$abs"/}"
+    if [[ -L "$path" ]]; then
+      list_path "$child"
+    else
+      printf '%s\0' "$child" >>"$WALK_LIST"
+    fi
+  done < <(find -H "$abs" -mindepth 1 \( "${WALK_PRUNE[@]}" \) -prune -o -print0)
+}
+
 sync_dir_into_sandbox() {
   local src="$1"
   local dest="$2"
@@ -57,9 +212,11 @@ sync_dir_into_sandbox() {
 
   local real_src
   local entry
+  local pattern
+  local skip=()
   local tar_cmd
   local host_archive
-  local sandbox_tmp
+  local sandbox_work
   local members=()
   local excludes=()
   local tops=()
@@ -78,19 +235,17 @@ sync_dir_into_sandbox() {
 
   case "$selection" in
     only)
-      for entry in "$@"; do
-        if [[ -e "$real_src/$entry" ]]; then
-          members+=("./$entry")
-        fi
-      done
-      if [[ ${#members[@]} -eq 0 ]]; then
-        echo "Nothing to sync from $src"
-        return 0
-      fi
+      members=("$@")
       ;;
     except)
-      members=(.)
       excludes=("$@")
+      skip=("${WALK_PRUNE[@]}")
+      for pattern in ${excludes[@]+"${excludes[@]}"}; do
+        skip+=(-o -name "${pattern#./}")
+      done
+      while IFS= read -r -d '' entry; do
+        members+=("${entry##*/}")
+      done < <(find "$real_src" -mindepth 1 -maxdepth 1 ! \( "${skip[@]}" \) -print0)
       ;;
     *)
       echo "Unknown selection: $selection"
@@ -100,46 +255,54 @@ sync_dir_into_sandbox() {
 
   echo "Syncing $src -> $real_src -> $SANDBOX:$dest"
 
-  host_archive="$WORK_DIR/$name.tar"
-  tar_cmd="$(command -v gtar || command -v tar)"
-  COPYFILE_DISABLE=1 "$tar_cmd" \
-    --exclude='._*' \
-    --exclude='.DS_Store' \
-    --exclude='__MACOSX' \
-    --exclude='.codex' \
-    --exclude='.tmp' \
-    --exclude='vendor_imports' \
-    ${excludes[@]+"${excludes[@]/#/--exclude=}"} \
-    -C "$real_src" \
-    -h -cf "$host_archive" "${members[@]}"
-  chmod 0644 "$host_archive"
+  WALK_SRC="$real_src"
+  WALK_LIST="$WORK_DIR/$name.list"
+  : >"$WALK_LIST"
+  APPROVED_ROOTS=()
+  if [[ -n "$CONFIG_ROOT" ]]; then
+    APPROVED_ROOTS+=("$CONFIG_ROOT")
+  fi
+  for entry in ${members[@]+"${members[@]}"}; do
+    if [[ -e "$real_src/$entry" && ! -L "$real_src/$entry" ]]; then
+      APPROVED_ROOTS+=("$real_src/$entry")
+    fi
+  done
 
-  while IFS= read -r entry; do
-    tops+=("$entry")
-  done < <("$tar_cmd" -tf "$host_archive" | sed -n 's#^\./\([^/][^/]*\).*#\1#p' | sort -u)
+  for entry in ${members[@]+"${members[@]}"}; do
+    if [[ ! -e "$real_src/$entry" && ! -L "$real_src/$entry" ]]; then
+      continue
+    fi
+    WALK_STACK=()
+    if [[ ! -L "$real_src/$entry" ]]; then
+      WALK_STACK=("$real_src/$entry")
+    fi
+    WALK_ADDED=0
+    list_path "./$entry"
+    if [[ "$WALK_ADDED" -eq 1 ]]; then
+      tops+=("$entry")
+    fi
+  done
 
   if [[ ${#tops[@]} -eq 0 ]]; then
     echo "Nothing to sync from $src"
     return 0
   fi
 
-  sandbox_tmp="$(sbx exec "$SANDBOX" -- mktemp -d)"
-  sbx cp "$host_archive" "$SANDBOX:$sandbox_tmp/$name.tar"
+  tar_cmd="$(command -v gtar || command -v tar)"
+  host_archive="$WORK_DIR/$name.tar"
+  COPYFILE_DISABLE=1 "$tar_cmd" \
+    "${GLOBAL_EXCLUDES[@]/#/--exclude=}" \
+    ${excludes[@]+"${excludes[@]/#/--exclude=}"} \
+    -C "$real_src" \
+    -h --no-recursion --null -T "$WALK_LIST" -cf "$host_archive"
+  chmod 0644 "$host_archive"
 
-  sbx exec "$SANDBOX" -- sh -lc '
-    set -e
-    dest="$1"
-    tmp="$2"
-    archive="$3"
-    shift 3
-    trap "rm -rf \"\$tmp\"" EXIT
-    mkdir -p "$tmp/stage" "$dest"
-    tar -C "$tmp/stage" -xf "$tmp/$archive"
-    for top in "$@"; do
-      rm -rf "${dest:?}/$top"
-      mv "$tmp/stage/$top" "$dest/$top"
-    done
-  ' sh "$dest" "$sandbox_tmp" "$name.tar" "${tops[@]}"
+  sandbox_work="$dest.sbx-sync"
+  sbx exec "$SANDBOX" -- sh -c "$REMOTE_PREPARE" sh "$dest" "$sandbox_work"
+  SANDBOX_WORK_PENDING="$sandbox_work"
+  sbx cp "$host_archive" "$SANDBOX:$sandbox_work/archive.tar"
+  SANDBOX_WORK_PENDING=""
+  sbx exec "$SANDBOX" -- sh -c "$REMOTE_APPLY" sh "$dest" "$sandbox_work" "${tops[@]}"
 }
 
 case "$AGENT" in
