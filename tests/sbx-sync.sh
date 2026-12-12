@@ -15,7 +15,7 @@ fail() {
     echo "--- output of the last sbx-sync run ($last_run.log)" >&2
     cat "$last_run.log" >&2
     echo "--- sbx calls of that run" >&2
-    grep -E "^(exec|cp) | sh (recover|apply|reap) " "$last_run.sbx.log" | cut -c1-200 >&2 || true
+    grep -E "^(exec|cp) .*test-sandbox| sh (recover|apply|reap) " "$last_run.sbx.log" | cut -c1-200 >&2 || true
   fi
   exit 1
 }
@@ -60,7 +60,7 @@ case "$verb" in
     if [[ "${1:-}" == sh && "${2:-}" == -lc ]]; then
       set -- sh -c "${@:3}"
     fi
-    PATH="$FAKE_SBX_BIN:$PATH" HOME="$FAKE_SBX_HOME" TMPDIR="$FAKE_SBX_TMP" exec "$@"
+    PATH="$FAKE_SBX_BIN:$PATH" HOME="$FAKE_SBX_HOME" TMPDIR="$FAKE_SBX_TMP" PYTHONDONTWRITEBYTECODE=1 exec "$@"
     ;;
   cp)
     [[ "$#" -eq 2 && "$2" == "$FAKE_SBX_NAME":/* ]] || { echo "fake sbx: unsupported cp $*" >&2; exit 1; }

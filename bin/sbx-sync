@@ -39,7 +39,7 @@ for pattern in "${GLOBAL_EXCLUDES[@]}"; do
   WALK_PRUNE+=(-name "$pattern")
 done
 
-REMOTE_SYNC="$(cat <<'REMOTE'
+IFS= read -r -d '' REMOTE_SYNC <<'REMOTE' || true
 set -e
 mode="$1"
 dest="$2"
@@ -143,7 +143,6 @@ for top do
 done
 rm -f "$work/journal"
 REMOTE
-)"
 
 # sync_dir_into_sandbox <src> <dest> <name> <none|codex-mcp> <only|except> [entries or patterns...]
 #   codex-mcp: the copied config.toml has the node_repl and MCP_DOCKER MCP servers
