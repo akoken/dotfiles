@@ -76,22 +76,23 @@ EXCLUDED = frozenset(
 EXCLUDED_PATTERN = re.compile(r"GIT_CONFIG_(KEY|VALUE)_[0-9]+")
 
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-MANAGED_NAME = re.compile(r"[A-Z_][A-Z0-9_]*")
+MANAGED_NAME = re.compile(rb"[A-Z_][A-Z0-9_]*")
 
 
 def managed_names(path=KEY_LIST):
     try:
-        with open(path, encoding="ascii") as fh:
-            lines = fh.read().splitlines()
-    except (OSError, ValueError):
+        with open(path, "rb") as fh:
+            data = fh.read()
+    except OSError:
         return None
+    lines = data.split(b"\n")
+    if lines[-1] == b"":
+        lines.pop()
     names = set()
     for line in lines:
-        if not line:
-            continue
         if not MANAGED_NAME.fullmatch(line):
             return None
-        names.add(line)
+        names.add(line.decode("ascii"))
     return frozenset(names) or None
 
 

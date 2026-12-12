@@ -208,15 +208,30 @@ interactive shell does not inherit any of them.
 
 ### Managed key names
 
-`bin/agent-keys.list` holds the managed names, one per line, and is the only
-place they are written down. `bin/secret-get` removes all of them from the
+`bin/agent-keys.list` holds the managed names and is the one source the
+scripts read; the marked list below is a copy that `tests/agent-keys.sh`
+keeps identical to it. `bin/secret-get` removes all of them from the
 environment of its one `op` call (then sets the service account token for
 it), `bin/with-secret` removes all of them before it sets its one target
 variable, and `bin/agent-env-tripwire` reports each one that is set in a
-session. A list that is missing, unreadable, empty or holds a line that is
-not a variable name makes `secret-get` and `with-secret` fail before they
-read anything or start a command; the tripwire still runs its suffix check
-and says that the list could not be read.
+session.
+
+All three read the file with one line grammar: every line is one name made
+of `A`-`Z`, `0`-`9` and `_`, not starting with a digit, and ends in a
+line feed (the last line may leave it out). Any other byte (a NUL, a
+carriage return, a tab, a space, a lower-case or non-ASCII letter) or an
+empty line makes the whole list invalid; no reader skips or splits a bad
+line. A list that is missing, unreadable, empty or invalid makes
+`secret-get` and `with-secret` fail before they read anything or start a
+command; the tripwire still runs its suffix check and says that the list
+could not be read.
+
+Each script looks for the list next to itself: `secret-get` and
+`with-secret` in the directory of the path they were started through (a link
+is not followed), the tripwire next to its resolved path. `./install.sh` links the whole `bin/` directory as
+`~/bin`, so all three find it. If you link single scripts into a directory
+of your own instead, link `bin/agent-keys.list` there too; without it
+`secret-get` and `with-secret` fail.
 
 <!-- agent-keys.list:begin -->
 - `CONTEXT7_API_KEY`: Context7 MCP server (`bin/context7-mcp`)
@@ -316,8 +331,15 @@ The managed list is checked for parity: every name in it is stripped from
 `op` and from a wrapped child and reported by the tripwire, a name added to
 a copy of the list reaches all three, no consumer script spells a listed name
 in its code, the list in [Managed key names](#managed-key-names) must match
-`bin/agent-keys.list` name for name, and a missing, empty, invalid or
-unreadable list fails closed. Each wrapper
+`bin/agent-keys.list` name for name, and a missing, empty or unreadable
+list, and the same set of malformed byte samples (a NUL line, a NUL inside
+a name, a vertical tab, a form feed, CRLF and CR line ends, an empty line, a
+tab, a space, lower case, a leading digit, a non-ASCII byte), fails closed
+in each of the three on its own: `with-secret` is checked next to a
+recording stand-in for `secret-get`, so a getter refusal cannot hide its
+own. The names the audit added (`COPILOT_PROVIDER_API_KEY`,
+`LLAMA_CPP_API_KEY`, `LOCAL_API_KEY`) are also pinned in the test itself,
+so dropping one from both the list and this README still fails. Each wrapper
 passes exactly its own variable to its child and nothing to the parent shell
 (under bash and zsh), even when the starting environment still carries the
 other keys and the service account token; the `qwen` and `qwen-or` wrappers also pass their arguments
@@ -364,8 +386,8 @@ own children) and git's `GIT_CONFIG_KEY_<n>` / `GIT_CONFIG_VALUE_<n>`
 configuration pairs. Exclusions are exact names, never prefixes, so for
 example `CLAUDE_CODE_OAUTH_TOKEN` is still reported. The suffixes and
 exclusions live at the top of the script. If `agent-keys.list` cannot be
-read (missing, unreadable, empty or holding a line that is not a variable
-name), it still reports suffix matches and adds a warning that the managed
+read (missing, unreadable, empty or outside the line grammar in
+[Managed key names](#managed-key-names)), it still reports suffix matches and adds a warning that the managed
 names were not checked, also when nothing else matched.
 
 It is a hook rather than an `install.sh` check because the drift lives in the
@@ -402,7 +424,7 @@ behaves the same.
 3. Give its consumer a wrapper in `config/zsh/.zsh_agent_keys`, for example
    `mytool() { with-secret myitem MYTOOL_API_KEY mytool "$@"; }`. If the new
    variable should also be stripped from other consumers, add it to
-   `bin/agent-keys.list` (sorted, one per line) and to the list in
+   `bin/agent-keys.list` (sorted, one name per line) and to the list in
    [Managed key names](#managed-key-names); `tests/agent-keys.sh` fails
    while the two differ. An MCP server gets
    a pinned install under `mcp/<name>/` and a launcher like

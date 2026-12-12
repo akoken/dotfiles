@@ -56,6 +56,12 @@ while IFS= read -r n || [ -n "$n" ]; do
 done <"$repo/bin/agent-keys.list"
 [ "${#key_names[@]}" -gt 0 ] || fail "bin/agent-keys.list holds no names"
 
+audited_names=(COPILOT_PROVIDER_API_KEY LLAMA_CPP_API_KEY LOCAL_API_KEY)
+watch_names=("${key_names[@]}")
+for n in "${audited_names[@]}"; do
+  case " ${key_names[*]} " in *" $n "*) ;; *) watch_names+=("$n") ;; esac
+done
+
 # Every managed name with a stale synthetic value a child must never see.
 stale_env=()
 i=60
@@ -143,7 +149,7 @@ set +x
   printf 'token-match:%s\n' "\$([ "\${OP_SERVICE_ACCOUNT_TOKEN-}" = '$token' ] && echo yes || echo no)"
   printf 'connect-host:%s\n' "\${OP_CONNECT_HOST-unset}"
   printf 'managed-in-op:'
-  for n in ${key_names[*]}; do
+  for n in ${watch_names[*]}; do
     [ "\$n" = OP_SERVICE_ACCOUNT_TOKEN ] && continue
     eval "v=\\\${\$n-}"
     [ -z "\$v" ] || printf '%s ' "\$n"
@@ -178,7 +184,7 @@ cat >"$fakebin/probe" <<EOF
 set +x
 out="\$1"
 : >"\$out"
-for name in ${key_names[*]}; do
+for name in ${watch_names[*]}; do
   eval "v=\\\${\$name-}"
   [ -n "\$v" ] || continue
   case "\$name=\$v" in
@@ -244,7 +250,7 @@ chmod +x "$sysdir/security" "$sysdir/brew/op" "$fakebin/probe" "$fakebin/probe-v
 # repo's own bin is never on it.
 export PATH="$fakebin:$bindir:/usr/bin:/bin"
 export USER="${USER:-tester}"
-unset "${key_names[@]}" BASH_ENV ENV
+unset "${watch_names[@]}" BASH_ENV ENV
 
 no_marker_in() { # <file> <label>: fixed message only, never the match
   local m
@@ -872,33 +878,126 @@ trip "$bindir/agent-env-tripwire" "$work/trip.out" AGENT_KEYS_PARITY_PROBE="$par
 trip "$extra/agent-env-tripwire" "$work/trip.out" AGENT_KEYS_PARITY_PROBE="$parity_value"
 trip_says "$work/trip.out" "ignores a name added to agent-keys.list" "'AGENT_KEYS_PARITY_PROBE' in msg"
 
-# A list that cannot be read fails closed in secret-get and with-secret
-# (nothing read, nothing started) and is said out loud by the tripwire.
-variants=(missing empty invalid)
+audited_env=()
+i=80
+for n in "${audited_names[@]}"; do
+  grep -qx -e "$n" "$repo/bin/agent-keys.list" || fail "bin/agent-keys.list lacks the audited name $n"
+  audited_env+=("$n=synthetic-audited-$i")
+  markers+=("synthetic-audited-$i")
+  i=$((i + 1))
+done
+: >"$oplog"
+env "${audited_env[@]}" secret-get xai >/dev/null || fail "secret-get failed (audited names)"
+grep -qx 'managed-in-op:' "$oplog" || fail "secret-get hands an audited name to op"
+for n in "${audited_names[@]}"; do
+  env "${audited_env[@]}" with-secret xai XAI_API_KEY probe-var "$n" "$work/var.out" ||
+    fail "with-secret failed (audited name $n)"
+  [ "$(cat "$work/var.out")" = missing ] || fail "with-secret hands the audited name $n to the child"
+done
+trip "$bindir/agent-env-tripwire" "$work/trip.out" "${audited_env[@]}"
+trip_says "$work/trip.out" "does not report every audited name" \
+  "all(n in msg and n in ctx for n in '${audited_names[*]}'.split()) and 'agent-keys.list' not in msg"
+
+# A list that breaks the line grammar fails closed in secret-get and
+# with-secret (nothing read, nothing started) and is said out loud by the
+# tripwire. Each consumer meets the same bytes on its own: with-secret runs
+# next to a recording getter, so a getter refusal cannot stand in for its own.
+recorder="$work/bin-recorder"
+getlog="$work/getter.log"
+mkdir -p "$recorder"
+cp -R "$bindir/." "$recorder/"
+cat >"$recorder/secret-get" <<EOF
+#!/bin/sh
+echo called >>'$getlog'
+printf '%s' '$xai_value'
+EOF
+chmod +x "$recorder/secret-get"
+: >"$getlog"
+"$recorder/with-secret" xai XAI_API_KEY probe-var XAI_API_KEY "$work/var.out" ||
+  fail "with-secret failed next to a recording getter"
+[ "$(cat "$getlog")" = called ] && [ "$(cat "$work/var.out")" = match ] ||
+  fail "recording getter neighbour: with-secret did not use its sibling getter"
+
+mklist() {
+  "$py" - "$bindir/agent-keys.list" "$2" "$1" <<'PY'
+import sys
+src, dst, variant = sys.argv[1:]
+with open(src, "rb") as fh:
+    data = fh.read()
+first, rest = data.split(b"\n", 1)
+samples = {
+    "empty": b"",
+    "invalid": first + b"\nnot-a-name\n" + rest,
+    "nul-line": first + b"\n\x00\n" + rest,
+    "nul-in-name": first[:3] + b"\x00" + first[3:] + b"\n" + rest,
+    "vertical-tab": first + b"\x0bVT_EXTRA_NAME\n" + rest,
+    "form-feed": first + b"\x0cFF_EXTRA_NAME\n" + rest,
+    "crlf": data.replace(b"\n", b"\r\n"),
+    "cr-only": data.replace(b"\n", b"\r"),
+    "blank-line": first + b"\n\n" + rest,
+    "trailing-blank": data + b"\n",
+    "tab": first + b"\t\n" + rest,
+    "space": b" " + first + b"\n" + rest,
+    "lowercase": first.lower() + b"\n" + rest,
+    "leading-digit": b"1" + first + b"\n" + rest,
+    "non-ascii": first + b"\xc3\x89\n" + rest,
+    "no-final-newline": data.rstrip(b"\n"),
+}
+with open(dst, "wb") as fh:
+    fh.write(samples[variant])
+PY
+}
+
+variants=(missing empty invalid nul-line nul-in-name vertical-tab form-feed crlf cr-only blank-line trailing-blank tab space lowercase leading-digit non-ascii)
 [ "$(id -u)" -eq 0 ] || variants+=(unreadable)
 for variant in "${variants[@]}"; do
   d="$work/bin-$variant"
-  mkdir -p "$d"
+  dw="$work/wrap-$variant"
+  mkdir -p "$d" "$dw"
   cp -R "$bindir/." "$d/"
+  cp -R "$recorder/." "$dw/"
   case "$variant" in
-    missing) rm "$d/agent-keys.list" ;;
-    empty) : >"$d/agent-keys.list" ;;
-    invalid) printf 'XAI_API_KEY\nnot-a-name\n' >"$d/agent-keys.list" ;;
-    unreadable) chmod 000 "$d/agent-keys.list" ;;
+    missing) rm "$d/agent-keys.list" "$dw/agent-keys.list" ;;
+    unreadable) chmod 000 "$d/agent-keys.list" "$dw/agent-keys.list" ;;
+    *)
+      mklist "$variant" "$d/agent-keys.list"
+      cp "$d/agent-keys.list" "$dw/agent-keys.list"
+      ;;
   esac
   : >"$seclog"
+  : >"$oplog"
   check_failure "secret-get with a $variant list" 1 "$d/secret-get" xai
   grep -qF 'agent-keys.list' "$work/f.err" || fail "secret-get with a $variant list: the error does not name the list"
+  [ ! -s "$seclog" ] && [ ! -s "$oplog" ] || fail "secret-get read the Keychain or ran op with a $variant list"
+  : >"$getlog"
   rm -f "$work/never"
-  check_failure "with-secret with a $variant list" 1 "$d/with-secret" xai XAI_API_KEY probe "$work/never"
+  check_failure "with-secret with a $variant list" 1 "$dw/with-secret" xai XAI_API_KEY probe "$work/never"
+  grep -qF 'agent-keys.list' "$work/f.err" || fail "with-secret with a $variant list: the error does not name the list"
+  [ ! -s "$getlog" ] || fail "with-secret ran its getter with a $variant list"
   [ ! -e "$work/never" ] || fail "with-secret started the command with a $variant list"
-  [ ! -s "$seclog" ] || fail "the Keychain was read with a $variant list"
   trip "$d/agent-env-tripwire" "$work/trip.out"
   trip_says "$work/trip.out" "silent about a $variant list" "'agent-keys.list' in msg"
-  trip "$d/agent-env-tripwire" "$work/trip.out" XAI_API_KEY="$stale_xai"
+  trip "$d/agent-env-tripwire" "$work/trip.out" XAI_API_KEY="$stale_xai" VT_EXTRA_NAME=x FF_EXTRA_NAME=x
   trip_says "$work/trip.out" "drops the suffix check or the warning with a $variant list" \
-    "'XAI_API_KEY' in msg and 'agent-keys.list' in msg and 'agent-keys.list' in ctx"
+    "'XAI_API_KEY' in msg and 'agent-keys.list' in msg and 'agent-keys.list' in ctx and 'EXTRA_NAME' not in msg"
 done
+
+d="$work/bin-no-final-newline"
+dw="$work/wrap-no-final-newline"
+mkdir -p "$d" "$dw"
+cp -R "$bindir/." "$d/"
+cp -R "$recorder/." "$dw/"
+mklist no-final-newline "$d/agent-keys.list"
+cp "$d/agent-keys.list" "$dw/agent-keys.list"
+: >"$oplog"
+env "${audited_env[@]}" "$d/secret-get" xai >/dev/null || fail "secret-get refuses a list without a final newline"
+grep -qx 'managed-in-op:' "$oplog" || fail "secret-get drops the last name of a list without a final newline"
+last="$(tail -n 1 "$d/agent-keys.list")"
+env "$last=synthetic-last-90" "$dw/with-secret" xai AGENT_KEYS_TARGET probe-var "$last" "$work/var.out" ||
+  fail "with-secret refuses a list without a final newline"
+[ "$(cat "$work/var.out")" = missing ] || fail "with-secret drops the last name of a list without a final newline"
+trip "$d/agent-env-tripwire" "$work/trip.out"
+[ ! -s "$work/trip.out" ] || fail "agent-env-tripwire refuses a list without a final newline"
 [ ! -s "$pathlog" ] || fail "a case called a tool or getter found on PATH"
 
 echo "PASS: agent key flow injects one key into one command and fails closed"
