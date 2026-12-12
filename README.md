@@ -561,14 +561,33 @@ What it refuses in a worker session:
   `CLAUDE.md`, agents, commands, skills, plugins, keybindings) and
   `~/.claude.json`, under any `~/.codex*` (`config.toml`, `hooks.json`,
   `AGENTS.md`, rules, skills, agents), `~/AGENTS.md`, `~/CLAUDE.md`, shell
-  rc files, LaunchAgents, and firstmate's per-task guard files. Each path is
-  checked against `HOME` and `FM_HOME` both as written and with symlinks
-  resolved. Class paths are compared case-insensitively, because the default
+  rc files, LaunchAgents, firstmate's per-task guard files, and the hook
+  executables `config/claude/settings.json` runs (`agent-config-guard`,
+  `agent-env-guard`, `agent-env-tripwire`). Each path is checked against
+  `HOME` and `FM_HOME` both as written and with symlinks resolved. Class paths are compared case-insensitively, because the default
   macOS file system treats `.Claude/Settings.json` as the same file. Copies
   under temporary directories and inside the task's own data directory are
   scratch and pass. The data directory matches with exact case, both as
   written under `FM_HOME` and resolved, and only when the directory itself
   is not a symlink.
+- A write to a hook executable, at either of its two places: the installed
+  path `~/bin/<hook>`, and the file that path resolves to, which with the
+  `install.sh link` layout is `bin/<hook>` in the checkout `~/bin` links to.
+  The guard resolves `~/bin/<hook>` for each user home when it runs and
+  checks whether the write target resolves to exactly that path, or else is
+  the same file system entry: the same device and inode, or for a file that does not exist yet the same directory
+  and name, with case folded only where that directory's file system folds
+  case. So the link, the resolved path, a relative path, a path through any
+  other symlink and a hard link reach the same decision, and a hook file
+  that is missing is still protected against being created. Only that one
+  checkout is protected: the same file in any other copy of this
+  repository, such as a task's own worktree, is a different entry and stays
+  writable, even when its path differs only by case (`Repo` and `repo` on a
+  case-sensitive volume). That is how a change to the guards is delivered.
+  After `install.sh copy` the copied `~/bin/<hook>` is the protected file
+  and the checkout is not. The hook names are a fixed list in the guard
+  (`HOOK_NAMES`); a hook added to `config/claude/settings.json` under a new
+  name must be added there too, and a test fails until it is.
 - Any write to a task grant record (`$FM_HOME/data/<task>/brief.md` or
   `launch-brief.md`). No grant line covers these. When `FM_HOME` is unset or
   relative, any `data/<task>/brief.md` or `launch-brief.md` and any
@@ -600,11 +619,14 @@ the exact lines to ask for, and never quotes file content.
 
 What it does not cover: writes made through a shell (`Bash`, scripts,
 interpreters), Codex sessions (decision 1b leaves Codex to detection by the
-weekly conduct report), hard links, and a write to the file a user-level
-symlink points at, for example this repo's `config/claude/settings.json` in
-the checkout that `~/.claude/settings.json` links to: that path is not in
-the class list. It is a guard against accidental and careless edits, not a
-security boundary against a hostile process.
+weekly conduct report), hard links to protected files other than the hook
+executables, a file a hook executable reads or runs (the three hooks use
+only the Python standard library today), and, except for the hook
+executables, a write to the file a user-level symlink points at, for
+example this repo's `config/claude/settings.json` in the checkout that
+`~/.claude/settings.json` links to: that path is not in the class list. It
+is a guard against accidental and careless edits, not a security boundary
+against a hostile process.
 
 Activation: `install.sh link` links `bin/` to `~/bin` and
 `config/claude/settings.json` registers the hook. Tests:

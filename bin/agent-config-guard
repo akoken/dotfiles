@@ -23,6 +23,8 @@ PROJECT_AGENT_CONFIG = re.compile(
     r"\.codex/rules(?:/|$)|\.cursor/(?:hooks\.json|cli-config\.json)$|\.gemini/settings\.json$|\.git/hooks(?:/|$))")
 USER_CLAUDE_CONFIG = re.compile(r"^\.claude/(?:settings[^/]*\.json$|hooks(?:/|$)|claude\.md$|keybindings\.json$|agents(?:/|$)|commands(?:/|$)|skills(?:/|$)|plugins(?:/|$))")
 USER_CODEX_CONFIG = re.compile(r"^\.codex[^/]*/(?:config\.toml$|hooks\.json$|agents\.md$|rules(?:/|$)|skills(?:/|$)|agents(?:/|$))")
+HOOK_NAMES = ("agent-config-guard", "agent-env-guard", "agent-env-tripwire")
+USER_HOOKS = frozenset("bin/" + n for n in HOOK_NAMES)
 SHELL_RC = re.compile(r"^(?:\.zshrc|\.zshenv|\.zprofile|\.zlogin|\.zlogout|\.bashrc|\.bash_profile|\.bash_login|\.profile|\.config/fish(?:/|$))")
 FM_SPAWN_GUARD = re.compile(r"^state/[^/]+\.(?:git-hooks(?:/|$)|push-guard$|claude-settings\.json$)")
 ANY_GRANT_RECORD = re.compile(r"(?:^|/)data/[^/]+/(?:brief|launch-brief)\.md$")
@@ -201,6 +203,68 @@ def task_data_dirs(home, task):
     return [written] if real == written else [written, real]
 
 
+def entry_identity(p):
+    try:
+        st = os.stat(p)
+        return ("present", st.st_dev, st.st_ino)
+    except (FileNotFoundError, NotADirectoryError):
+        pass
+    except (OSError, ValueError):
+        return None
+    parent, name = os.path.split(p)
+    try:
+        st = os.stat(parent)
+    except (FileNotFoundError, NotADirectoryError):
+        return ("missing",)
+    except (OSError, ValueError):
+        return None
+    return ("absent", st.st_dev, st.st_ino, name)
+
+
+def folds_names(directory):
+    name = os.path.basename(directory)
+    swapped = name.swapcase()
+    if not name or swapped == name:
+        return True
+    try:
+        return os.path.samefile(directory, os.path.join(os.path.dirname(directory), swapped))
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):
+        return True
+
+
+def same_entry(a, a_id, b, b_id):
+    if a_id is None or b_id is None or a_id[0] == b_id[0] == "missing":
+        return fold(a) == fold(b)
+    if a_id[0] != b_id[0]:
+        return False
+    if a_id[0] == "present":
+        return a_id == b_id
+    if a_id[1:3] != b_id[1:3]:
+        return False
+    if a_id[3] == b_id[3]:
+        return True
+    return fold(a_id[3]) == fold(b_id[3]) and folds_names(os.path.dirname(a))
+
+
+def hook_targets(user_homes):
+    out = []
+    for user_home in user_homes:
+        for name in HOOK_NAMES:
+            real = real_identity(os.path.join(user_home, "bin", name))
+            if real is not None and real not in [r for r, _ in out]:
+                out.append((real, entry_identity(real)))
+    return out
+
+
+def is_hook_target(rp, hooks):
+    if any(real == rp for real, _ in hooks):
+        return True
+    rp_id = entry_identity(rp)
+    return any(same_entry(real, real_id, rp, rp_id) for real, real_id in hooks)
+
+
 def classify(p, user_homes, homes, data_dirs, tmp_prefixes):
     fp = fold(p)
     for home in homes:
@@ -226,6 +290,8 @@ def classify(p, user_homes, homes, data_dirs, tmp_prefixes):
                 return "claude-user-config"
             if USER_CODEX_CONFIG.match(rest):
                 return "codex-user-config"
+            if rest in USER_HOOKS:
+                return "agent-hook"
             if SHELL_RC.match(rest):
                 return "shell-rc"
             if rest in ("agents.md", "claude.md"):
@@ -294,6 +360,8 @@ def evaluate(payload, environ, now, tmp_prefixes=TMP_PREFIXES):
                 "no grant line covers it and file-tool writes to it are always refused" % path)
         if cls is not None and cls not in classes:
             classes.append(cls)
+    if "agent-hook" not in classes and is_hook_target(rp, hook_targets(user_homes)):
+        classes.append("agent-hook")
     if not classes:
         return None
     if home is None:
