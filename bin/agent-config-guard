@@ -259,6 +259,8 @@ def hook_targets(user_homes):
 
 
 def is_hook_target(rp, hooks):
+    if any(real == rp for real, _ in hooks):
+        return True
     rp_id = entry_identity(rp)
     return any(same_entry(real, real_id, rp, rp_id) for real, real_id in hooks)
 

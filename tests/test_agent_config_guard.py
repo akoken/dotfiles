@@ -549,6 +549,18 @@ class HookExecutables(GuardCase):
                     self.assertIn("agent-hook", self.assertDenied(self.verdict(payload(self.installed(name), "Edit"))))
                     self.assertAllowed(self.verdict(payload(self.target(name), "Edit")))
 
+    def test_exact_resolved_path_is_protected_when_identity_observations_differ(self):
+        observed = iter(range(1, 10000))
+        target = self.target("agent-config-guard")
+        with mock.patch.object(guard, "entry_identity", side_effect=lambda path: ("present", 1, next(observed))):
+            self.assertTrue(guard.is_hook_target(target, [(target, ("present", 1, 0))]))
+            self.assertFalse(guard.is_hook_target(self.sb.wt + "/bin/agent-config-guard", [(target, ("present", 1, 0))]))
+            for name in HOOKS:
+                with self.subTest(name=name):
+                    self.assertIn("agent-hook", self.assertDenied(self.verdict(payload(self.target(name), "Edit"))))
+                    self.assertIn("agent-hook", self.assertDenied(self.verdict(payload(self.installed(name), "Edit"))))
+                    self.assertAllowed(self.verdict(payload(self.sb.wt + "/bin/" + name, "Edit")))
+
     def test_hard_link_to_the_target_is_denied(self):
         link = self.sb.wt + "/hard-guard"
         os.link(self.target("agent-config-guard"), link)

@@ -569,8 +569,8 @@ What it refuses in a worker session:
   path `~/bin/<hook>`, and the file that path resolves to, which with the
   `install.sh link` layout is `bin/<hook>` in the checkout `~/bin` links to.
   The guard resolves `~/bin/<hook>` for each user home when it runs and
-  checks whether the write target is the same file system entry: the same
-  device and inode, or for a file that does not exist yet the same directory
+  checks whether the write target resolves to exactly that path, or else is
+  the same file system entry: the same device and inode, or for a file that does not exist yet the same directory
   and name, with case folded only where that directory's file system folds
   case. So the link, the resolved path, a relative path, a path through any
   other symlink and a hard link reach the same decision, and a hook file
