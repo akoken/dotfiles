@@ -10,63 +10,252 @@ if [[ -z "$SANDBOX" || -z "$AGENT" ]]; then
 fi
 
 REMOTE_HOME="$(sbx exec "$SANDBOX" -- sh -lc 'printf "%s" "$HOME"')"
+if [[ "$REMOTE_HOME" != /* ]]; then
+  echo "Cannot read the home directory of sandbox $SANDBOX"
+  exit 1
+fi
+WORK_DIR="$(mktemp -d)"
+SANDBOX_UPLOAD=""
 
-disable_unsupported_codex_mcp() {
-  sbx exec "$SANDBOX" -- sh -lc '
-    python3 - <<PY
+cleanup() {
+  rm -rf "$WORK_DIR"
+  if [[ -n "$SANDBOX_UPLOAD" ]]; then
+    sbx exec "$SANDBOX" -- rm -rf "$SANDBOX_UPLOAD" >/dev/null 2>&1 || true
+  fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM HUP
+
+SCRIPT_REPO="$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd -P)"
+CONFIG_ROOT=""
+if [[ -f "$SCRIPT_REPO/install.sh" && -d "$SCRIPT_REPO/config/claude" ]]; then
+  CONFIG_ROOT="$SCRIPT_REPO/config"
+fi
+
+GLOBAL_EXCLUDES=('._*' '.DS_Store' '__MACOSX' '.codex' '.tmp' 'vendor_imports' '.trash')
+WALK_PRUNE=()
+for pattern in "${GLOBAL_EXCLUDES[@]}"; do
+  [[ ${#WALK_PRUNE[@]} -eq 0 ]] || WALK_PRUNE+=(-o)
+  WALK_PRUNE+=(-name "$pattern")
+done
+
+IFS= read -r -d '' REMOTE_SYNC <<'REMOTE' || true
+set -e
+mode="$1"
+dest="$2"
+shift 2
+work="$dest.sbx-sync"
+uploads="${TMPDIR:-/tmp}"
+rollback() {
+  trap "" INT TERM HUP
+  for marker in "$work/absent"/* "$work/absent"/.[!.]* "$work/absent"/..?*; do
+    [ -e "$marker" ] || continue
+    rm -rf "$dest/${marker##*/}"
+  done
+  for old in "$work/old"/* "$work/old"/.[!.]* "$work/old"/..?*; do
+    [ -e "$old" ] || [ -L "$old" ] || continue
+    rm -rf "$dest/${old##*/}"
+    mv "$old" "$dest/${old##*/}"
+  done
+  rm -f "$work/journal"
+}
+if ! command -v flock >/dev/null 2>&1; then
+  echo "flock is missing in the sandbox; nothing was changed" >&2
+  exit 1
+fi
+exec 9<"${dest%/*}"
+flock 9
+if [ -e "$work/journal" ]; then
+  echo "Rolling back an interrupted sync of $dest" >&2
+  rollback
+fi
+rm -rf "$work"
+case "$mode" in
+  recover)
+    for upload in "$uploads"/sbx-sync-upload.*; do
+      [ -d "$upload" ] && printf 'stale %s\n' "$upload"
+    done
+    if [ -n "$1" ]; then
+      printf 'upload %s\n' "$(mktemp -d "$uploads/sbx-sync-upload.$1.XXXXXX")"
+    fi
+    exit 0
+    ;;
+  reap)
+    for upload do
+      case "${upload#"$uploads"/sbx-sync-upload.}" in
+        "$upload" | */*) continue ;;
+      esac
+      rm -rf "$upload"
+    done
+    exit 0
+    ;;
+esac
+upload="$1"
+transform="$2"
+shift 2
+finish() {
+  status=$?
+  trap "" INT TERM HUP
+  if [ -e "$work/journal" ]; then
+    rollback
+  fi
+  rm -rf "$work" "$upload"
+  exit "$status"
+}
+trap finish EXIT
+trap "exit 130" INT TERM HUP
+mkdir "$work" "$work/stage" "$work/old" "$work/absent"
+tar -C "$work/stage" -xf "$upload/archive.tar"
+if [ "$transform" = codex-mcp ] && [ -f "$work/stage/config.toml" ]; then
+  python3 - "$work/stage/config.toml" <<'PY'
 from pathlib import Path
 import re
+import sys
 
-p = Path.home() / ".codex/config.toml"
+p = Path(sys.argv[1])
+s = p.read_text()
 
-if p.exists():
-    s = p.read_text()
+for name in ["node_repl", "MCP_DOCKER"]:
+    s = re.sub(
+        rf"\n?\[mcp_servers\.{re.escape(name)}\][\s\S]*?(?=\n\[[^\]]+\]|\Z)",
+        f"\n# {name} disabled in Docker Sandbox\n",
+        s,
+    )
 
-    for name in ["node_repl", "MCP_DOCKER"]:
-        s = re.sub(
-            rf"\n?\[mcp_servers\.{re.escape(name)}\][\s\S]*?(?=\n\[[^\]]+\]|\Z)",
-            f"\n# {name} disabled in Docker Sandbox\n",
-            s,
-        )
+    s = re.sub(
+        rf"\n?\[mcp_servers\.{re.escape(name)}\.env\][\s\S]*?(?=\n\[[^\]]+\]|\Z)",
+        "\n",
+        s,
+    )
 
-        s = re.sub(
-            rf"\n?\[mcp_servers\.{re.escape(name)}\.env\][\s\S]*?(?=\n\[[^\]]+\]|\Z)",
-            "\n",
-            s,
-        )
-
-    p.write_text(s)
+p.write_text(s)
 PY
-  '
+fi
+mkdir -p "$dest"
+: >"$work/journal"
+for top do
+  if [ -e "$dest/$top" ] || [ -L "$dest/$top" ]; then
+    mv "$dest/$top" "$work/old/$top"
+  else
+    : >"$work/absent/$top"
+  fi
+  mv "$work/stage/$top" "$dest/$top"
+done
+rm -f "$work/journal"
+REMOTE
+
+# sync_dir_into_sandbox <src> <dest> <name> <none|codex-mcp> <only|except> [entries or patterns...]
+#   codex-mcp: the copied config.toml has the node_repl and MCP_DOCKER MCP servers
+#              disabled before it is placed.
+#   only:   just the named top-level entries of <src> are copied.
+#   except: every top-level entry of <src> is copied except those matching the
+#           tar --exclude patterns.
+#   Symlinks are followed only to targets inside a copied top-level entry or the
+#   repository's config directory; other links are skipped with a warning. A scan
+#   error stops the sync before the sandbox is touched. The copied top-level
+#   entries replace the sandbox's own in one step that is rolled back on failure,
+#   so state the sandbox wrote itself (auth, sessions) survives. Recovery of an
+#   interrupted sync, the config.toml rewrite and the placement run under one
+#   flock in the sandbox, and recovery runs even when nothing is left to copy.
+#   Upload directories carry the host process id; a later run removes one once
+#   that recorded process id no longer appears in the host's process table.
+is_approved() {
+  local root
+  for root in ${APPROVED_ROOTS[@]+"${APPROVED_ROOTS[@]}"}; do
+    if [[ "$1" == "$root" || "$1" == "$root"/* ]]; then
+      return 0
+    fi
+  done
+  return 1
 }
 
-detect_sandbox_workdir() {
-  touch .sbx_probe
+list_path() {
+  local rel="$1"
+  local abs="$WALK_SRC/${rel#./}"
+  local target
+  local seen
 
-  sbx exec "$SANDBOX" -- sh -lc '
-    dirname "$(find / -name .sbx_probe 2>/dev/null | head -1)"
-  '
+  if [[ -L "$abs" ]]; then
+    if ! target="$(realpath "$abs" 2>/dev/null)"; then
+      echo "Skipping dangling link: $abs"
+      WALK_ADDED=0
+      return 0
+    fi
+    if ! is_approved "$target"; then
+      echo "Skipping link outside the synced config: $abs -> $target"
+      WALK_ADDED=0
+      return 0
+    fi
+    if [[ -d "$target" ]]; then
+      for seen in ${WALK_STACK[@]+"${WALK_STACK[@]}"}; do
+        if [[ "$seen" == "$target" || "$seen" == "$target"/* ]]; then
+          echo "Skipping link loop: $abs -> $target"
+          WALK_ADDED=0
+          return 0
+        fi
+      done
+      printf '%s\0' "$rel" >>"$WALK_LIST"
+      WALK_STACK+=("$target")
+      list_children "$rel"
+      unset 'WALK_STACK[${#WALK_STACK[@]}-1]'
+      WALK_ADDED=1
+      return 0
+    fi
+  fi
+
+  printf '%s\0' "$rel" >>"$WALK_LIST"
+  if [[ -d "$abs" && ! -L "$abs" ]]; then
+    list_children "$rel"
+  fi
+  WALK_ADDED=1
 }
 
-# sync_dir_via_workspace_tar <src> <dest> <name> <mode> [tar --exclude patterns...]
-#   replace: the sandbox dir is wiped and replaced by the archive (symlinks
-#            travel as symlinks).
-#   merge:   symlinks are dereferenced on the host and only the top-level
-#            entries present in the archive are replaced in the sandbox, so
-#            state the sandbox wrote itself (auth, sessions) survives.
-sync_dir_via_workspace_tar() {
+scan_dir() {
+  local out="$1"
+  local dir="$2"
+  shift 2
+  if ! find -H "$dir" "$@" -print0 >"$out"; then
+    echo "Cannot scan $dir completely; nothing was sent to the sandbox"
+    exit 1
+  fi
+}
+
+list_children() {
+  local rel="$1"
+  local abs="$WALK_SRC/${rel#./}"
+  local path
+  local child
+  local scan
+
+  scan="$(mktemp "$WORK_DIR/scan.XXXXXX")"
+  scan_dir "$scan" "$abs" -mindepth 1 \( "${WALK_PRUNE[@]}" \) -prune -o
+  while IFS= read -r -d '' path; do
+    child="$rel/${path#"$abs"/}"
+    if [[ -L "$path" ]]; then
+      list_path "$child"
+    else
+      printf '%s\0' "$child" >>"$WALK_LIST"
+    fi
+  done <"$scan"
+}
+
+select_entries() {
   local src="$1"
   local dest="$2"
   local name="$3"
-  local mode="$4"
+  local selection="$4"
   shift 4
-  local extra_excludes=("$@")
 
   local real_src
-  local sandbox_workdir
-  local archive_name
-  local host_archive
-  local sandbox_archive
+  local entry
+  local pattern
+  local scan
+  local skip=()
+  local members=()
+  local excludes=()
+
+  TOPS=()
+  EXCLUDES=()
 
   if [[ ! -e "$src" ]]; then
     echo "Skipping missing path: $src"
@@ -80,55 +269,123 @@ sync_dir_via_workspace_tar() {
     return 0
   fi
 
-  sandbox_workdir="$(detect_sandbox_workdir)"
-
-  if [[ -z "$sandbox_workdir" || "$sandbox_workdir" == "." ]]; then
-    echo "Could not detect sandbox workdir"
-    exit 1
-  fi
-
-  archive_name=".${name}-$(date +%s).tar"
-  host_archive="./$archive_name"
-  sandbox_archive="$sandbox_workdir/$archive_name"
+  case "$selection" in
+    only)
+      members=("$@")
+      ;;
+    except)
+      excludes=("$@")
+      skip=("${WALK_PRUNE[@]}")
+      for pattern in ${excludes[@]+"${excludes[@]}"}; do
+        skip+=(-o -name "${pattern#./}")
+      done
+      scan="$(mktemp "$WORK_DIR/scan.XXXXXX")"
+      scan_dir "$scan" "$real_src" -mindepth 1 -maxdepth 1 ! \( "${skip[@]}" \)
+      while IFS= read -r -d '' entry; do
+        members+=("${entry##*/}")
+      done <"$scan"
+      ;;
+    *)
+      echo "Unknown selection: $selection"
+      exit 1
+      ;;
+  esac
 
   echo "Syncing $src -> $real_src -> $SANDBOX:$dest"
 
-  rm -f "$host_archive"
+  WALK_SRC="$real_src"
+  WALK_LIST="$WORK_DIR/$name.list"
+  : >"$WALK_LIST"
+  APPROVED_ROOTS=()
+  if [[ -n "$CONFIG_ROOT" ]]; then
+    APPROVED_ROOTS+=("$CONFIG_ROOT")
+  fi
+  for entry in ${members[@]+"${members[@]}"}; do
+    if [[ -e "$real_src/$entry" && ! -L "$real_src/$entry" ]]; then
+      APPROVED_ROOTS+=("$real_src/$entry")
+    fi
+  done
 
-  local tar_flags=(-cf "$host_archive")
-  [[ "$mode" == merge ]] && tar_flags=(-h "${tar_flags[@]}")
+  for entry in ${members[@]+"${members[@]}"}; do
+    if [[ ! -e "$real_src/$entry" && ! -L "$real_src/$entry" ]]; then
+      continue
+    fi
+    WALK_STACK=()
+    if [[ ! -L "$real_src/$entry" ]]; then
+      WALK_STACK=("$real_src/$entry")
+    fi
+    WALK_ADDED=0
+    list_path "./$entry"
+    if [[ "$WALK_ADDED" -eq 1 ]]; then
+      TOPS+=("$entry")
+    fi
+  done
+  REAL_SRC="$real_src"
+  EXCLUDES=(${excludes[@]+"${excludes[@]}"})
+}
 
-  TAR_CMD="$(command -v gtar || command -v tar)"
-  COPYFILE_DISABLE=1 "$TAR_CMD" \
-    --exclude='._*' \
-    --exclude='.DS_Store' \
-    --exclude='__MACOSX' \
-    --exclude='.codex' \
-    --exclude='.tmp' \
-    --exclude='vendor_imports' \
-    ${extra_excludes[@]+"${extra_excludes[@]/#/--exclude=}"} \
-    -C "$real_src" \
-    "${tar_flags[@]}" .
+sync_dir_into_sandbox() {
+  local src="$1"
+  local dest="$2"
+  local name="$3"
+  local transform="$4"
+  shift 4
 
-  if [[ "$mode" == merge ]]; then
-    sbx exec "$SANDBOX" -- sh -lc "
-      mkdir -p '$dest'
-      tar -tf '$sandbox_archive' | sed -n 's#^\./\([^/][^/]*\).*#\1#p' | sort -u | while IFS= read -r top; do
-        rm -rf \"$dest/\$top\"
-      done
-      tar -C '$dest' -xf '$sandbox_archive'
-      rm -f '$sandbox_archive'
-    "
-  else
-    sbx exec "$SANDBOX" -- sh -lc "
-      rm -rf '$dest'
-      mkdir -p '$dest'
-      tar -C '$dest' -xf '$sandbox_archive'
-      rm -f '$sandbox_archive'
-    "
+  local tar_cmd
+  local host_archive
+  local owner=""
+  local recovered
+  local line
+  local pid
+  local stale=()
+
+  select_entries "$src" "$dest" "$name" "$@"
+
+  if [[ ${#TOPS[@]} -gt 0 ]]; then
+    tar_cmd="$(command -v gtar || command -v tar)"
+    host_archive="$WORK_DIR/$name.tar"
+    COPYFILE_DISABLE=1 "$tar_cmd" \
+      "${GLOBAL_EXCLUDES[@]/#/--exclude=}" \
+      ${EXCLUDES[@]+"${EXCLUDES[@]/#/--exclude=}"} \
+      -C "$REAL_SRC" \
+      -h --no-recursion --null -T "$WALK_LIST" -cf "$host_archive"
+    chmod 0644 "$host_archive"
   fi
 
-  rm -f "$host_archive"
+  if [[ ${#TOPS[@]} -gt 0 ]]; then
+    owner="$$"
+  fi
+  recovered="$(sbx exec "$SANDBOX" -- sh -c "$REMOTE_SYNC" sh recover "$dest" "$owner")"
+  while IFS= read -r line; do
+    case "$line" in
+      "stale "*)
+        pid="${line##*/sbx-sync-upload.}"
+        pid="${pid%%.*}"
+        if [[ "$pid" =~ ^[0-9]+$ ]] && ! ps -p "$pid" >/dev/null 2>&1; then
+          stale+=("${line#stale }")
+        fi
+        ;;
+      "upload "*)
+        SANDBOX_UPLOAD="${line#upload }"
+        ;;
+    esac
+  done <<<"$recovered"
+  if [[ ${#stale[@]} -gt 0 ]]; then
+    sbx exec "$SANDBOX" -- sh -c "$REMOTE_SYNC" sh reap "$dest" "${stale[@]}"
+  fi
+
+  if [[ ${#TOPS[@]} -eq 0 ]]; then
+    echo "Nothing to sync from $src"
+    return 0
+  fi
+
+  if [[ "$SANDBOX_UPLOAD" != /* ]]; then
+    echo "Cannot create an upload directory in sandbox $SANDBOX"
+    exit 1
+  fi
+  sbx cp "$host_archive" "$SANDBOX:$SANDBOX_UPLOAD/archive.tar"
+  sbx exec "$SANDBOX" -- sh -c "$REMOTE_SYNC" sh apply "$dest" "$SANDBOX_UPLOAD" "$transform" "${TOPS[@]}"
+  SANDBOX_UPLOAD=""
 }
 
 case "$AGENT" in
@@ -138,13 +395,12 @@ case "$AGENT" in
     # config.toml; machine state - sessions, sqlite databases, logs, history,
     # auth, caches, plugins, memories, runtime sockets and locks - stays out,
     # and the sandbox keeps its own.
-    sync_dir_via_workspace_tar "$HOME/.codex" "$REMOTE_HOME/.codex" "codex-home" merge \
+    sync_dir_into_sandbox "$HOME/.codex" "$REMOTE_HOME/.codex" "codex-home" codex-mcp except \
       './sessions' './archived_sessions' './log' './logs' './history.jsonl' './auth.json' \
       './sqlite' './*.sqlite' './*.sqlite-shm' './*.sqlite-wal' \
       './session_index.jsonl' './*history*' './dictation-history' './shell_snapshots' \
       './tmp' './ipc' './installation_id' './.codex-global-state.json*' './..codex-global-state*' \
       './cache' './plugins' './memories' './process_manager' './thread-writer-locks'
-    disable_unsupported_codex_mcp
 
     sbx exec "$SANDBOX" -- sh -lc '
       echo "HOME=$HOME"
@@ -162,7 +418,8 @@ case "$AGENT" in
 
   claude)
     # ~/.claude is Claude Code's native home (real directory, repo links inside).
-    sync_dir_via_workspace_tar "$HOME/.claude" "$REMOTE_HOME/.claude" "claude-home" replace
+    sync_dir_into_sandbox "$HOME/.claude" "$REMOTE_HOME/.claude" "claude-home" none only \
+      CLAUDE.md settings.json statusline-command.sh skills agents commands hooks
 
     sbx exec "$SANDBOX" -- sh -lc '
       command -v claude

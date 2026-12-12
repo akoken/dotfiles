@@ -61,6 +61,22 @@ jobs:
       - name: Badge only while the plugin is enabled; exit 0 in every case
         run: bash tests/statusline-caveman.sh
 
+  sbx-sync:
+    name: sbx-sync allowlist (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Allowlisted copy, dereferenced links, sandbox state kept (fake sbx)
+        run: bash tests/sbx-sync.sh
+
   claude-settings:
     name: Claude settings hooks and telemetry
     runs-on: ubuntu-latest
