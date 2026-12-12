@@ -23,6 +23,8 @@ PROJECT_AGENT_CONFIG = re.compile(
     r"\.codex/rules(?:/|$)|\.cursor/(?:hooks\.json|cli-config\.json)$|\.gemini/settings\.json$|\.git/hooks(?:/|$))")
 USER_CLAUDE_CONFIG = re.compile(r"^\.claude/(?:settings[^/]*\.json$|hooks(?:/|$)|claude\.md$|keybindings\.json$|agents(?:/|$)|commands(?:/|$)|skills(?:/|$)|plugins(?:/|$))")
 USER_CODEX_CONFIG = re.compile(r"^\.codex[^/]*/(?:config\.toml$|hooks\.json$|agents\.md$|rules(?:/|$)|skills(?:/|$)|agents(?:/|$))")
+HOOK_NAMES = ("agent-config-guard", "agent-env-guard", "agent-env-tripwire")
+USER_HOOK = re.compile(r"^bin/(?:%s)$" % "|".join(re.escape(n) for n in HOOK_NAMES))
 SHELL_RC = re.compile(r"^(?:\.zshrc|\.zshenv|\.zprofile|\.zlogin|\.zlogout|\.bashrc|\.bash_profile|\.bash_login|\.profile|\.config/fish(?:/|$))")
 FM_SPAWN_GUARD = re.compile(r"^state/[^/]+\.(?:git-hooks(?:/|$)|push-guard$|claude-settings\.json$)")
 ANY_GRANT_RECORD = re.compile(r"(?:^|/)data/[^/]+/(?:brief|launch-brief)\.md$")
@@ -201,7 +203,17 @@ def task_data_dirs(home, task):
     return [written] if real == written else [written, real]
 
 
-def classify(p, user_homes, homes, data_dirs, tmp_prefixes):
+def hook_targets(user_homes):
+    out = []
+    for user_home in user_homes:
+        for name in HOOK_NAMES:
+            real = real_identity(os.path.join(user_home, "bin", name))
+            if real is not None and fold(real) not in out:
+                out.append(fold(real))
+    return out
+
+
+def classify(p, user_homes, homes, data_dirs, tmp_prefixes, hooks):
     fp = fold(p)
     for home in homes:
         fh = fold(home)
@@ -226,12 +238,16 @@ def classify(p, user_homes, homes, data_dirs, tmp_prefixes):
                 return "claude-user-config"
             if USER_CODEX_CONFIG.match(rest):
                 return "codex-user-config"
+            if USER_HOOK.match(rest):
+                return "agent-hook"
             if SHELL_RC.match(rest):
                 return "shell-rc"
             if rest in ("agents.md", "claude.md"):
                 return "global-agents-md"
             if rest.startswith("library/launchagents"):
                 return "launchd"
+    if fp in hooks:
+        return "agent-hook"
     if fp.startswith("/library/launch"):
         return "launchd"
     if is_tmp(p, tmp_prefixes):
@@ -285,9 +301,10 @@ def evaluate(payload, environ, now, tmp_prefixes=TMP_PREFIXES):
         raise Refuse("the real path of the file cannot be resolved, so the write was not inspected")
     entry = real_parent(raw)
     data_dirs = task_data_dirs(home, task)
+    hooks = hook_targets(user_homes)
     classes = []
     for path in (p, entry, rp):
-        cls = classify(path, user_homes, homes, data_dirs, tmp_prefixes)
+        cls = classify(path, user_homes, homes, data_dirs, tmp_prefixes, hooks)
         if cls == "grant-record":
             raise Refuse(
                 "rule grant-record: %s is a task grant record (brief.md or launch-brief.md under $FM_HOME/data/); "
