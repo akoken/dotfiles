@@ -4,13 +4,15 @@ set -Eeuo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+trap 'chmod -R u+rwx "$work" 2>/dev/null; rm -rf "$work"' EXIT
 work="$(cd "$work" && pwd -P)"
 
 fail() {
   echo "FAIL: $1" >&2
   exit 1
 }
+
+[[ "$(id -u)" -ne 0 ]] || fail "run this test as a non-root user: it needs unreadable directories"
 
 allowlist=(CLAUDE.md settings.json statusline-command.sh skills agents commands hooks)
 
@@ -50,7 +52,7 @@ case "$verb" in
     if [[ "${1:-}" == sh && "${2:-}" == -lc ]]; then
       set -- sh -c "${@:3}"
     fi
-    PATH="$FAKE_SBX_BIN:$PATH" HOME="$FAKE_SBX_HOME" exec "$@"
+    PATH="$FAKE_SBX_BIN:$PATH" HOME="$FAKE_SBX_HOME" TMPDIR="$FAKE_SBX_TMP" exec "$@"
     ;;
   cp)
     [[ "$#" -eq 2 && "$2" == "$FAKE_SBX_NAME":/* ]] || { echo "fake sbx: unsupported cp $*" >&2; exit 1; }
@@ -73,6 +75,14 @@ cat >"$work/sandbox-bin/mv" <<'FAKE'
 #!/bin/sh
 case "$1" in
   */stage/*)
+    if [ -n "${FAKE_MV_PAUSE:-}" ] && [ ! -e "$FAKE_MV_PAUSE/paused" ]; then
+      : >"$FAKE_MV_PAUSE/paused"
+      i=0
+      while [ ! -e "$FAKE_MV_PAUSE/resume" ] && [ "$i" -lt 300 ]; do
+        sleep 0.1
+        i=$((i + 1))
+      done
+    fi
     if [ -n "${FAKE_MV_FAIL:-}" ]; then
       n=$(($(cat "$FAKE_MV_COUNT" 2>/dev/null || echo 0) + 1))
       echo "$n" >"$FAKE_MV_COUNT"
@@ -89,6 +99,18 @@ esac
 PATH=${PATH#*:}
 exec mv "$@"
 FAKE
+
+if ! command -v flock >/dev/null 2>&1; then
+  cat >"$work/sandbox-bin/flock" <<'FAKE'
+#!/usr/bin/perl
+use strict;
+use warnings;
+use Fcntl qw(:flock);
+@ARGV == 1 && $ARGV[0] =~ /^\d+$/ or die "fake flock: only flock FD is supported\n";
+open(my $fh, "<&=", $ARGV[0]) or die "fake flock: fd $ARGV[0]: $!\n";
+flock($fh, LOCK_EX) or die "fake flock: $!\n";
+FAKE
+fi
 
 for tool in claude codex; do
   printf '#!/bin/sh\necho "%s 0.0.0 (fake)"\n' "$tool" >"$work/bin/$tool"
@@ -121,16 +143,27 @@ top_level() {
   (cd "$1" && find . -mindepth 1 -maxdepth 1 | sed 's#^\./##' | LC_ALL=C sort)
 }
 
-run_sync() {
-  local case_dir="$1"
-  local agent="$2"
-  local expect="$3"
-  shift 3
+wait_for() {
+  local i
+  for ((i = 0; i < $2; i++)); do
+    [[ -e "$1" ]] && return 0
+    sleep 0.1
+  done
+  return 1
+}
+
+run_sync_as() {
+  local tag="$1"
+  local case_dir="$2"
+  local agent="$3"
+  local expect="$4"
+  shift 4
   local status=0
-  : >"$case_dir/sbx.log"
-  : >"$case_dir/violations"
-  : >"$case_dir/copies"
-  rm -f "$case_dir/mv-count"
+  : >"$case_dir/$tag.sbx.log"
+  : >"$case_dir/$tag.violations"
+  : >"$case_dir/$tag.copies"
+  rm -f "$case_dir/$tag.mv-count"
+  mkdir -p "$case_dir/sandbox-tmp"
   (
     cd "$work/cwd"
     env PATH="$work/bin:$PATH" \
@@ -138,32 +171,40 @@ run_sync() {
       FAKE_SBX_NAME=test-sandbox \
       FAKE_SBX_HOME="$case_dir/sandbox" \
       FAKE_SBX_BIN="$work/sandbox-bin" \
-      FAKE_SBX_LOG="$case_dir/sbx.log" \
-      FAKE_SBX_VIOLATIONS="$case_dir/violations" \
-      FAKE_SBX_COPIES="$case_dir/copies" \
-      FAKE_MV_COUNT="$case_dir/mv-count" \
+      FAKE_SBX_TMP="$case_dir/sandbox-tmp" \
+      FAKE_SBX_LOG="$case_dir/$tag.sbx.log" \
+      FAKE_SBX_VIOLATIONS="$case_dir/$tag.violations" \
+      FAKE_SBX_COPIES="$case_dir/$tag.copies" \
+      FAKE_MV_COUNT="$case_dir/$tag.mv-count" \
       "$@" "$dotfiles/bin/sbx-sync" test-sandbox "$agent"
-  ) >"$case_dir/run.log" 2>&1 || status=$?
+  ) >"$case_dir/$tag.log" 2>&1 || status=$?
   if [[ "$expect" == ok && "$status" -ne 0 ]]; then
-    cat "$case_dir/run.log" >&2
-    fail "sbx-sync $agent ($case_dir) exited $status"
+    cat "$case_dir/$tag.log" >&2
+    fail "sbx-sync $agent ($case_dir, $tag) exited $status"
   fi
   if [[ "$expect" == fail && "$status" -eq 0 ]]; then
-    cat "$case_dir/run.log" >&2
-    fail "sbx-sync $agent ($case_dir) succeeded but had to fail"
+    cat "$case_dir/$tag.log" >&2
+    fail "sbx-sync $agent ($case_dir, $tag) succeeded but had to fail"
   fi
+}
+
+run_sync() {
+  run_sync_as run "$@"
 }
 
 assert_no_side_effects() {
   local case_dir="$1"
+  local tag="${2:-run}"
   local leftovers
   local copied
-  [[ ! -s "$case_dir/violations" ]] || fail "$(cat "$case_dir/violations")"
+  [[ ! -s "$case_dir/$tag.violations" ]] || fail "$(cat "$case_dir/$tag.violations")"
   leftovers="$(top_level "$work/cwd")"
   [[ -z "$leftovers" ]] || fail "files left in the host working directory: $leftovers"
   while IFS= read -r copied; do
     [[ ! -e "$copied" ]] || fail "archive left in the sandbox: $copied"
-  done <"$case_dir/copies"
+  done <"$case_dir/$tag.copies"
+  leftovers="$(top_level "$case_dir/sandbox-tmp")"
+  [[ -z "$leftovers" ]] || fail "upload directory left in the sandbox: $leftovers"
 }
 
 assert_unchanged() {
@@ -341,4 +382,58 @@ run_sync "$xf" codex fail FAKE_MV_FAIL="exit:2"
 assert_unchanged "$xf" "a codex placement failure"
 assert_no_side_effects "$xf"
 
-echo "PASS: sbx-sync copies only approved config, keeps sandbox state and rolls back failed placements"
+for agent in claude codex; do
+  r="$work/$agent-killed-then-empty"
+  "make_${agent}_case" "$r"
+  run_sync "$r" "$agent" fail FAKE_MV_FAIL="kill:2"
+  if [[ "$agent" == claude ]]; then
+    for name in "${allowlist[@]}"; do
+      rm -rf "${r:?}/host/.claude/$name"
+    done
+  else
+    rm -rf "$r/host/.codex/skills" "$r/host/.codex/config.toml" "$r/host/.codex/back\\slash.toml" \
+      "$r/host/.codex/outside.toml"
+  fi
+  run_sync "$r" "$agent" ok
+  assert_unchanged "$r" "an empty $agent retry after a killed placement"
+  assert_no_side_effects "$r"
+done
+
+p="$work/claude-concurrent"
+make_claude_case "$p"
+mkdir "$p/gate"
+run_sync_as first "$p" claude ok FAKE_MV_PAUSE="$p/gate" &
+first=$!
+wait_for "$p/gate/paused" 100 || fail "the first concurrent sync did not reach placement"
+run_sync_as second "$p" claude ok &
+second=$!
+for ((i = 0; i < 30; i++)); do
+  [[ -s "$p/second.copies" ]] && break
+  sleep 0.1
+done
+: >"$p/gate/resume"
+wait "$first" || fail "the first of two concurrent syncs failed"
+wait "$second" || fail "the second of two concurrent syncs failed"
+assert_claude_synced "$p"
+assert_no_side_effects "$p" first
+assert_no_side_effects "$p" second
+
+for agent in claude codex; do
+  q="$work/$agent-scan-error"
+  "make_${agent}_case" "$q"
+  if [[ "$agent" == claude ]]; then
+    locked="$q/host/.claude/skills/locked"
+  else
+    locked="$q/host/.codex/rules/locked"
+  fi
+  mkdir -p "$locked"
+  printf 'locked\n' >"$locked/file"
+  chmod 000 "$locked"
+  run_sync "$q" "$agent" fail
+  chmod 755 "$locked"
+  assert_unchanged "$q" "a $agent sync with a scan error"
+  assert_no_side_effects "$q"
+  [[ ! -s "$q/run.copies" ]] || fail "$agent sync sent an archive to the sandbox after a scan error"
+done
+
+echo "PASS: sbx-sync copies only approved config, keeps sandbox state, serializes syncs and rolls back failed placements"

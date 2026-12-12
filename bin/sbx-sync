@@ -10,13 +10,17 @@ if [[ -z "$SANDBOX" || -z "$AGENT" ]]; then
 fi
 
 REMOTE_HOME="$(sbx exec "$SANDBOX" -- sh -lc 'printf "%s" "$HOME"')"
+if [[ "$REMOTE_HOME" != /* ]]; then
+  echo "Cannot read the home directory of sandbox $SANDBOX"
+  exit 1
+fi
 WORK_DIR="$(mktemp -d)"
-SANDBOX_WORK_PENDING=""
+SANDBOX_UPLOAD=""
 
 cleanup() {
   rm -rf "$WORK_DIR"
-  if [[ -n "$SANDBOX_WORK_PENDING" ]]; then
-    sbx exec "$SANDBOX" -- sh -c '[ -e "$1/journal" ] || rm -rf "$1"' sh "$SANDBOX_WORK_PENDING" >/dev/null 2>&1 || true
+  if [[ -n "$SANDBOX_UPLOAD" ]]; then
+    sbx exec "$SANDBOX" -- rm -rf "$SANDBOX_UPLOAD" >/dev/null 2>&1 || true
   fi
 }
 trap cleanup EXIT
@@ -35,7 +39,12 @@ for pattern in "${GLOBAL_EXCLUDES[@]}"; do
   WALK_PRUNE+=(-name "$pattern")
 done
 
-REMOTE_ROLLBACK="$(cat <<'REMOTE'
+REMOTE_SYNC="$(cat <<'REMOTE'
+set -e
+mode="$1"
+dest="$2"
+shift 2
+work="$dest.sbx-sync"
 rollback() {
   trap "" INT TERM HUP
   for marker in "$work/absent"/* "$work/absent"/.[!.]* "$work/absent"/..?*; do
@@ -49,42 +58,33 @@ rollback() {
   done
   rm -f "$work/journal"
 }
-REMOTE
-)"
-
-REMOTE_PREPARE="$REMOTE_ROLLBACK
-$(cat <<'REMOTE'
-set -e
-dest="$1"
-work="$2"
+if ! command -v flock >/dev/null 2>&1; then
+  echo "flock is missing in the sandbox; nothing was changed" >&2
+  exit 1
+fi
+exec 9<"${dest%/*}"
+flock 9
 if [ -e "$work/journal" ]; then
   echo "Rolling back an interrupted sync of $dest"
   rollback
 fi
 rm -rf "$work"
-mkdir -p "$work"
-REMOTE
-)"
-
-REMOTE_APPLY="$REMOTE_ROLLBACK
-$(cat <<'REMOTE'
-set -e
-dest="$1"
-work="$2"
-shift 2
+[ "$mode" = apply ] || exit 0
+upload="$1"
+shift
 finish() {
   status=$?
   trap "" INT TERM HUP
   if [ -e "$work/journal" ]; then
     rollback
   fi
-  rm -rf "$work"
+  rm -rf "$work" "$upload"
   exit "$status"
 }
 trap finish EXIT
 trap "exit 130" INT TERM HUP
-mkdir "$work/stage" "$work/old" "$work/absent"
-tar -C "$work/stage" -xf "$work/archive.tar"
+mkdir "$work" "$work/stage" "$work/old" "$work/absent"
+tar -C "$work/stage" -xf "$upload/archive.tar"
 mkdir -p "$dest"
 : >"$work/journal"
 for top do
@@ -133,9 +133,12 @@ PY
 #   except: every top-level entry of <src> is copied except those matching the
 #           tar --exclude patterns.
 #   Symlinks are followed only to targets inside a copied top-level entry or the
-#   repository's config directory; other links are skipped with a warning. The
-#   copied top-level entries replace the sandbox's own in one step that is rolled
-#   back on failure, so state the sandbox wrote itself (auth, sessions) survives.
+#   repository's config directory; other links are skipped with a warning. A scan
+#   error stops the sync before the sandbox is touched. The copied top-level
+#   entries replace the sandbox's own in one step that is rolled back on failure,
+#   so state the sandbox wrote itself (auth, sessions) survives. Recovery of an
+#   interrupted sync and the placement run under one flock in the sandbox, and
+#   recovery runs even when nothing is left to copy.
 is_approved() {
   local root
   for root in ${APPROVED_ROOTS[@]+"${APPROVED_ROOTS[@]}"}; do
@@ -187,12 +190,25 @@ list_path() {
   WALK_ADDED=1
 }
 
+scan_dir() {
+  local out="$1"
+  local dir="$2"
+  shift 2
+  if ! find -H "$dir" "$@" -print0 >"$out"; then
+    echo "Cannot scan $dir completely; nothing was sent to the sandbox"
+    exit 1
+  fi
+}
+
 list_children() {
   local rel="$1"
   local abs="$WALK_SRC/${rel#./}"
   local path
   local child
+  local scan
 
+  scan="$(mktemp "$WORK_DIR/scan.XXXXXX")"
+  scan_dir "$scan" "$abs" -mindepth 1 \( "${WALK_PRUNE[@]}" \) -prune -o
   while IFS= read -r -d '' path; do
     child="$rel/${path#"$abs"/}"
     if [[ -L "$path" ]]; then
@@ -200,10 +216,10 @@ list_children() {
     else
       printf '%s\0' "$child" >>"$WALK_LIST"
     fi
-  done < <(find -H "$abs" -mindepth 1 \( "${WALK_PRUNE[@]}" \) -prune -o -print0)
+  done <"$scan"
 }
 
-sync_dir_into_sandbox() {
+select_entries() {
   local src="$1"
   local dest="$2"
   local name="$3"
@@ -213,13 +229,13 @@ sync_dir_into_sandbox() {
   local real_src
   local entry
   local pattern
+  local scan
   local skip=()
-  local tar_cmd
-  local host_archive
-  local sandbox_work
   local members=()
   local excludes=()
-  local tops=()
+
+  TOPS=()
+  EXCLUDES=()
 
   if [[ ! -e "$src" ]]; then
     echo "Skipping missing path: $src"
@@ -243,9 +259,11 @@ sync_dir_into_sandbox() {
       for pattern in ${excludes[@]+"${excludes[@]}"}; do
         skip+=(-o -name "${pattern#./}")
       done
+      scan="$(mktemp "$WORK_DIR/scan.XXXXXX")"
+      scan_dir "$scan" "$real_src" -mindepth 1 -maxdepth 1 ! \( "${skip[@]}" \)
       while IFS= read -r -d '' entry; do
         members+=("${entry##*/}")
-      done < <(find "$real_src" -mindepth 1 -maxdepth 1 ! \( "${skip[@]}" \) -print0)
+      done <"$scan"
       ;;
     *)
       echo "Unknown selection: $selection"
@@ -279,30 +297,50 @@ sync_dir_into_sandbox() {
     WALK_ADDED=0
     list_path "./$entry"
     if [[ "$WALK_ADDED" -eq 1 ]]; then
-      tops+=("$entry")
+      TOPS+=("$entry")
     fi
   done
+  REAL_SRC="$real_src"
+  EXCLUDES=(${excludes[@]+"${excludes[@]}"})
+}
 
-  if [[ ${#tops[@]} -eq 0 ]]; then
+sync_dir_into_sandbox() {
+  local src="$1"
+  local dest="$2"
+  local name="$3"
+  shift 3
+
+  local tar_cmd
+  local host_archive
+
+  select_entries "$src" "$dest" "$name" "$@"
+
+  if [[ ${#TOPS[@]} -gt 0 ]]; then
+    tar_cmd="$(command -v gtar || command -v tar)"
+    host_archive="$WORK_DIR/$name.tar"
+    COPYFILE_DISABLE=1 "$tar_cmd" \
+      "${GLOBAL_EXCLUDES[@]/#/--exclude=}" \
+      ${EXCLUDES[@]+"${EXCLUDES[@]/#/--exclude=}"} \
+      -C "$REAL_SRC" \
+      -h --no-recursion --null -T "$WALK_LIST" -cf "$host_archive"
+    chmod 0644 "$host_archive"
+  fi
+
+  sbx exec "$SANDBOX" -- sh -c "$REMOTE_SYNC" sh recover "$dest"
+
+  if [[ ${#TOPS[@]} -eq 0 ]]; then
     echo "Nothing to sync from $src"
     return 0
   fi
 
-  tar_cmd="$(command -v gtar || command -v tar)"
-  host_archive="$WORK_DIR/$name.tar"
-  COPYFILE_DISABLE=1 "$tar_cmd" \
-    "${GLOBAL_EXCLUDES[@]/#/--exclude=}" \
-    ${excludes[@]+"${excludes[@]/#/--exclude=}"} \
-    -C "$real_src" \
-    -h --no-recursion --null -T "$WALK_LIST" -cf "$host_archive"
-  chmod 0644 "$host_archive"
-
-  sandbox_work="$dest.sbx-sync"
-  sbx exec "$SANDBOX" -- sh -c "$REMOTE_PREPARE" sh "$dest" "$sandbox_work"
-  SANDBOX_WORK_PENDING="$sandbox_work"
-  sbx cp "$host_archive" "$SANDBOX:$sandbox_work/archive.tar"
-  SANDBOX_WORK_PENDING=""
-  sbx exec "$SANDBOX" -- sh -c "$REMOTE_APPLY" sh "$dest" "$sandbox_work" "${tops[@]}"
+  SANDBOX_UPLOAD="$(sbx exec "$SANDBOX" -- mktemp -d)"
+  if [[ "$SANDBOX_UPLOAD" != /* ]]; then
+    echo "Cannot create an upload directory in sandbox $SANDBOX"
+    exit 1
+  fi
+  sbx cp "$host_archive" "$SANDBOX:$SANDBOX_UPLOAD/archive.tar"
+  sbx exec "$SANDBOX" -- sh -c "$REMOTE_SYNC" sh apply "$dest" "$SANDBOX_UPLOAD" "${TOPS[@]}"
+  SANDBOX_UPLOAD=""
 }
 
 case "$AGENT" in
