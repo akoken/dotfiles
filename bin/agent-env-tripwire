@@ -10,7 +10,8 @@ environment and hands it to every agent it launches. See README "Agent Keys".
 
 What it reports: the NAMES of set variables that look like credentials.
 
-  * the former global agent keys and the service account token (FORMER_KEYS)
+  * every name in agent-keys.list next to this script: the managed agent keys
+    and the service account token
   * any name ending in one of SUFFIXES, compared in upper case
   * minus the known non-secret or session-scoped names in EXCLUDED
 
@@ -23,10 +24,13 @@ Guarantees:
     value can reach its output. A name that is set but empty is reported too.
   * It never fails or blocks the session: every path exits 0. An internal
     error turns into a fixed warning that names no variable.
-  * No network, no vault, no files, no stdin: it reads only its own
-    environment's names.
+  * No network, no vault, no stdin: it reads only its own environment's names
+    and agent-keys.list. When that list cannot be read (missing, unreadable,
+    empty or holding an invalid line) it still runs the suffix check and says
+    in its output that the managed names were not checked.
 
-Output: nothing when no name matches. Otherwise one JSON object on stdout:
+Output: nothing when no name matches and agent-keys.list was read. Otherwise
+one JSON object on stdout:
 `systemMessage` (a warning Claude Code shows to the user) and
 `hookSpecificOutput.additionalContext` (the same facts for the model).
 
@@ -40,19 +44,9 @@ import os
 import re
 import sys
 
-# The keys that used to be exported from ~/.zshenv.local before they moved to
-# the agent-keys vault, plus the 1Password service account token. Same list as
-# the managed names in bin/with-secret.
-FORMER_KEYS = frozenset(
-    {
-        "CONTEXT7_API_KEY",
-        "JIRA_API_TOKEN",
-        "OBSS_LLM_API_KEY",
-        "OPENROUTER_API_KEY",
-        "XAI_API_KEY",
-        "OP_SERVICE_ACCOUNT_TOKEN",
-    }
-)
+# The managed key names: one source, bin/agent-keys.list, shared with
+# bin/secret-get and bin/with-secret.
+KEY_LIST = os.path.join(os.path.dirname(os.path.realpath(__file__)), "agent-keys.list")
 
 # Conservative name suffixes: a name ending in one of these almost always
 # holds a credential. Broader words (KEY, AUTH, PASS anywhere in the name)
@@ -82,9 +76,26 @@ EXCLUDED = frozenset(
 EXCLUDED_PATTERN = re.compile(r"GIT_CONFIG_(KEY|VALUE)_[0-9]+")
 
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+MANAGED_NAME = re.compile(r"[A-Z_][A-Z0-9_]*")
 
 
-def flagged(names):
+def managed_names(path=KEY_LIST):
+    try:
+        with open(path, encoding="ascii") as fh:
+            lines = fh.read().splitlines()
+    except (OSError, ValueError):
+        return None
+    names = set()
+    for line in lines:
+        if not line:
+            continue
+        if not MANAGED_NAME.fullmatch(line):
+            return None
+        names.add(line)
+    return frozenset(names) or None
+
+
+def flagged(names, managed):
     """Return the sorted names that look like credentials."""
     hits = set()
     for name in names:
@@ -93,12 +104,20 @@ def flagged(names):
         if name in EXCLUDED or EXCLUDED_PATTERN.fullmatch(name):
             continue
         upper = name.upper()
-        if upper in FORMER_KEYS or upper.endswith(SUFFIXES):
+        if upper in managed or upper.endswith(SUFFIXES):
             hits.add(name)
     return sorted(hits)
 
 
-def report(hits):
+LIST_UNREAD = (
+    "The managed key list (agent-keys.list next to agent-env-tripwire) could "
+    "not be read, so only the name suffixes were checked."
+)
+
+
+def report(hits, list_ok=True):
+    if not hits:
+        return {"systemMessage": f"agent-env-tripwire: {LIST_UNREAD}"}
     joined = ", ".join(hits)
     user = (
         f"agent-env-tripwire: this session's environment holds {len(hits)} "
@@ -114,6 +133,9 @@ def report(hits):
         "warning. Never print, echo, log or otherwise read the values of "
         "these variables."
     )
+    if not list_ok:
+        user = f"{user} {LIST_UNREAD}"
+        model = f"{model} {LIST_UNREAD}"
     return {
         "systemMessage": user,
         "hookSpecificOutput": {
@@ -125,8 +147,9 @@ def report(hits):
 
 def main():
     try:
-        hits = flagged(list(os.environ.keys()))
-        out = report(hits) if hits else None
+        managed = managed_names()
+        hits = flagged(list(os.environ.keys()), managed or frozenset())
+        out = report(hits, managed is not None) if hits or managed is None else None
     except Exception:  # never fail the session start
         out = {
             "systemMessage": (
