@@ -110,18 +110,18 @@ dotfiles/
 
 | Command      | Description |
 |--------------|-------------|
-| `backup`     | Back up existing dotfiles to `~/dotfiles-backup/` |
+| `backup`     | Back up every real file or directory that `link` or `copy` would write over (each tracked entry, not whole agent homes, so sessions and transcripts stay out) to a new `~/dotfiles-backup/<timestamp>/` per run (the directory is reserved atomically before the first copy, so a run that meets a taken name, even a concurrent one, uses `<timestamp>-1`, `-2`, ...) |
 | `clean`      | Remove symlinks created by `link` (including `~/.zshenv` and `~/bin`) |
 | `link`       | Create symlinks from `config/` → `~/.config/`, `bin/` → `~/bin`, `config/git/.gitconfig`, `config/git/.gitignore` and `config/AGENTS.md` → `~/`, and tracked `config/{claude,codex,copilot}` entries → `~/.claude`, `~/.codex`, `~/.copilot` (refuses, without touching anything, when a real file or an old-layout symlink is in the way) |
-| `copy`       | Copy configs instead of symlinking (useful for containers); `DOTFILES` stays unset there, since a copied `~/.zshenv` resolves into no dotfiles tree |
+| `copy`       | Copy configs instead of symlinking (useful for containers); skill links inside agent entries are copied as the skill content they point to, and `DOTFILES` stays unset there, since a copied `~/.zshenv` resolves into no dotfiles tree |
 | `codex-sync` | Regenerate `~/.codex/config.toml` from `config.toml` + `config.local.toml` |
 | `skills`     | Link `config/skills/` into every `config/<harness>/skills/` and `~/.claude/skills/` (also run by `link`) |
 | `hooks`      | Install `githooks/pre-commit` via `git config core.hooksPath` |
 | `mcp`        | Install the pinned MCP servers from `mcp/*` into `~/.local/share/agent-mcp/` (see [Agent Keys](#agent-keys)) |
 | `doctor`     | Read-only check that `~/.claude.json` (and its leftover copies) and `~/.copilot/mcp-config.json` hold no static Context7 credential (see [Agent Keys](#agent-keys)) |
-| `git`        | Set up Git identity and credential helper |
-| `homebrew`   | Install Homebrew and run `brew bundle` from the [Brewfile](./Brewfile) |
-| `shell`      | Set Zsh as the default shell and pre-install Zinit |
+| `git`        | Set up Git identity and credential helper in `~/.gitconfig-local`, which `config/git/.gitconfig` includes last; the tracked file is never written |
+| `homebrew`   | Install Homebrew, load it into the run's `PATH` (`/opt/homebrew` or `/usr/local` on macOS), and run `brew bundle` from the [Brewfile](./Brewfile) |
+| `shell`      | Set Zsh as the default shell (Homebrew's zsh when installed, otherwise the zsh on `PATH`, such as macOS `/bin/zsh`; stops if none exists) and pre-install Zinit |
 | `macos`      | Apply macOS system preferences (Finder, keyboard, Safari, etc.) |
 | `all`        | Run `link` → `homebrew` → `mcp` → `shell` → `git` → `macos` |
 | `help`       | Show usage |
@@ -130,6 +130,8 @@ dotfiles/
 |---------------------|-------------|
 | `--dry-run`          | Print what would change without touching the filesystem |
 | `--non-interactive`  | Skip prompts (currently: the git identity prompts in `setup_git`) |
+
+Two environment variables exist only so `tests/install-sh.sh` can point `install.sh` at stand-ins; leave both unset in normal runs. `DOTFILES_BREW_PREFIXES` replaces the Homebrew prefixes (`/opt/homebrew /usr/local`) that `homebrew` searches on macOS when `brew` is not on `PATH`, and `DOTFILES_ETC_SHELLS` replaces the `/etc/shells` file that `shell` reads and appends to.
 
 > [!Note]
 >

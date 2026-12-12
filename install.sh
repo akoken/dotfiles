@@ -118,6 +118,14 @@ do_copy() {
   fi
 }
 
+do_copy_resolved() {
+  if ((DRY_RUN)); then
+    info "[dry-run] cp -RL $1 -> $2"
+  else
+    cp -RL "$1" "$2"
+  fi
+}
+
 # Only remove a symlink if it still points at the repo path we created it
 # with. Protects unrelated symlinks a user may have placed at the same name
 # (e.g. a hand-made ~/bin) from being deleted by `clean`.
@@ -398,7 +406,7 @@ codex_copy() {
   do_mkdir "$codex_home"
   local entry
   while IFS= read -r -d '' entry; do
-    do_copy "$entry" "$codex_home/$(basename "$entry")"
+    do_copy_resolved "$entry" "$codex_home/$(basename "$entry")"
   done < <(codex_entries)
   codex_generate_config
 }
@@ -453,7 +461,7 @@ claude_copy() {
   do_mkdir "$claude_home"
   local entry
   while IFS= read -r -d '' entry; do
-    do_copy "$entry" "$claude_home/$(basename "$entry")"
+    do_copy_resolved "$entry" "$claude_home/$(basename "$entry")"
   done < <(claude_entries)
   claude_skills_copy
 }
@@ -480,7 +488,7 @@ copilot_copy() {
   do_mkdir "$copilot_home"
   local entry
   while IFS= read -r -d '' entry; do
-    do_copy "$entry" "$copilot_home/$(basename "$entry")"
+    do_copy_resolved "$entry" "$copilot_home/$(basename "$entry")"
   done < <(tracked_entries copilot)
 }
 
@@ -524,7 +532,7 @@ pi_copy() {
   do_mkdir "$pi_home"
   local entry
   while IFS= read -r -d '' entry; do
-    do_copy "$entry" "$pi_home/$(basename "$entry")"
+    do_copy_resolved "$entry" "$pi_home/$(basename "$entry")"
   done < <(pi_entries)
 }
 
@@ -605,8 +613,8 @@ setup_skills() {
 
 # ---------------------------------------------------------------------------
 # managed targets: backup, link, clean, and copy all walk the same manifest
-# (linkables[] + the whole-directory config/* dirs + the agent homes + .zshenv
-# + ~/bin) instead of each hardcoding its own list.
+# (linkables[] + the whole-directory config/* dirs + the agent home entries +
+# .zshenv + ~/bin) instead of each hardcoding its own list.
 # ---------------------------------------------------------------------------
 
 # NUL-safe: filenames with spaces or newlines don't break iteration.
@@ -620,75 +628,75 @@ agent_homes() {
   printf '%s\0' "$claude_home" "$codex_home" "$copilot_home" "$pi_home"
 }
 
-backup() {
-  title "Backing up existing dotfiles"
-  BACKUP_DIR="$HOME/dotfiles-backup"
-
-  echo "Creating backup directory at $BACKUP_DIR"
-  do_mkdir "$BACKUP_DIR"
-
+managed_targets() {
+  local file entry
   # ${linkables[@]+...} keeps the expansion safe under `set -u` on bash 3.2
   # (macOS stock bash) when the array is empty.
   for file in ${linkables[@]+"${linkables[@]}"}; do
-    filename="$(basename "$file")"
-    target="$HOME/$filename"
-    if [ -f "$target" ] && [ ! -L "$target" ]; then
-      echo "backing up $filename"
-      do_copy "$target" "$BACKUP_DIR"
-    else
-      warning "$filename does not exist at this location or is a symlink"
-    fi
+    printf '%s\0' "$HOME/$(basename "$file")"
   done
-
-  for filename in "$HOME/.config/nvim" "$HOME/.vim" "$HOME/.vimrc" "$HOME/.zshenv"; do
-    if [ -e "$filename" ] && [ ! -L "$filename" ]; then
-      echo "backing up $filename"
-      if ((DRY_RUN)); then
-        info "[dry-run] cp -rf $filename -> $BACKUP_DIR"
-      else
-        cp -rf "$filename" "$BACKUP_DIR"
-      fi
-    else
-      warning "$filename does not exist at this location or is a symlink"
-    fi
-  done
-
-  while IFS= read -r -d '' config; do
-    target="$config_home/$(basename "$config")"
-    if [ -e "$target" ] && [ ! -L "$target" ]; then
-      echo "backing up $target"
-      if ((DRY_RUN)); then
-        info "[dry-run] cp -rf $target -> $BACKUP_DIR"
-      else
-        cp -rf "$target" "$BACKUP_DIR"
-      fi
-    else
-      warning "$target does not exist at this location or is a symlink"
-    fi
+  while IFS= read -r -d '' entry; do
+    printf '%s\0' "$config_home/$(basename "$entry")"
   done < <(xdg_config_dirs)
+  while IFS= read -r -d '' entry; do
+    printf '%s\0' "$codex_home/$(basename "$entry")"
+  done < <(codex_entries)
+  printf '%s\0' "$codex_home/config.toml"
+  while IFS= read -r -d '' entry; do
+    printf '%s\0' "$claude_home/$(basename "$entry")"
+  done < <(claude_entries)
+  while IFS= read -r -d '' entry; do
+    printf '%s\0' "$claude_skills_dir/$(basename "$entry")"
+  done < <(shared_skills)
+  while IFS= read -r -d '' entry; do
+    printf '%s\0' "$copilot_home/$(basename "$entry")"
+  done < <(tracked_entries copilot)
+  while IFS= read -r -d '' entry; do
+    printf '%s\0' "$pi_home/$(basename "$entry")"
+  done < <(pi_entries)
+  printf '%s\0' "$HOME/.zshenv" "$HOME/bin"
+}
 
-  while IFS= read -r -d '' home; do
-    if [ -e "$home" ] && [ ! -L "$home" ]; then
-      echo "backing up $home"
+backup() {
+  title "Backing up existing dotfiles"
+  local base="$HOME/dotfiles-backup" stamp dir="" n=1 target rel count=0
+  stamp="$(date +%Y%m%d-%H%M%S)"
+
+  while IFS= read -r -d '' target; do
+    if [ -L "$target" ] || [ ! -e "$target" ]; then
+      continue
+    fi
+    case "$target" in
+    "$HOME"/*) rel="${target#"$HOME"/}" ;;
+    *) rel="root$target" ;;
+    esac
+    if [ -z "$dir" ]; then
+      dir="$base/$stamp"
       if ((DRY_RUN)); then
-        info "[dry-run] cp -rf $home -> $BACKUP_DIR"
+        info "[dry-run] mkdir $dir (a free name is reserved at run time)"
       else
-        cp -rf "$home" "$BACKUP_DIR"
+        mkdir -p "$base"
+        while ! mkdir "$dir" 2>/dev/null; do
+          [ -e "$dir" ] || [ -L "$dir" ] || error "cannot create backup directory $dir"
+          dir="$base/$stamp-$n"
+          n=$((n + 1))
+        done
       fi
-    else
-      warning "$home does not exist at this location or is a symlink"
     fi
-  done < <(agent_homes)
-
-  if [ -e "$HOME/bin" ] && [ ! -L "$HOME/bin" ]; then
-    echo "backing up $HOME/bin"
+    echo "backing up $target"
+    do_mkdir "$(dirname "$dir/$rel")"
     if ((DRY_RUN)); then
-      info "[dry-run] cp -rf $HOME/bin -> $BACKUP_DIR"
+      info "[dry-run] cp -pR $target -> $dir/$rel"
     else
-      cp -rf "$HOME/bin" "$BACKUP_DIR"
+      cp -pR "$target" "$dir/$rel"
     fi
+    count=$((count + 1))
+  done < <(managed_targets)
+
+  if ((count)); then
+    success "Backed up $count entries to $dir"
   else
-    warning "$HOME/bin does not exist at this location or is a symlink"
+    info "Nothing to back up: no real file or directory sits where link or copy would write."
   fi
 }
 
@@ -863,20 +871,36 @@ setup_git() {
   read -rp "Email [$defaultEmail] " email
   read -rp "Github username [$defaultGithub] " github
 
-  git config -f ~/.gitconfig-local user.name "${name:-$defaultName}"
-  git config -f ~/.gitconfig-local user.email "${email:-$defaultEmail}"
-  git config -f ~/.gitconfig-local github.user "${github:-$defaultGithub}"
+  local git_local="$HOME/.gitconfig-local"
+  git config -f "$git_local" user.name "${name:-$defaultName}"
+  git config -f "$git_local" user.email "${email:-$defaultEmail}"
+  git config -f "$git_local" github.user "${github:-$defaultGithub}"
 
   if [[ "$(uname)" == "Darwin" ]]; then
-    git config --global credential.helper "osxkeychain"
+    git config -f "$git_local" --replace-all credential.helper "osxkeychain"
   else
     read -rn 1 -p "Save user and password to an unencrypted file to avoid writing? [y/N] " save
     if [[ $save =~ ^([Yy])$ ]]; then
-      git config --global credential.helper "store"
+      git config -f "$git_local" --replace-all credential.helper "store"
     else
-      git config --global credential.helper "cache --timeout 3600"
+      git config -f "$git_local" --replace-all credential.helper "cache --timeout 3600"
     fi
   fi
+  info "Git identity and credential helper written to $git_local"
+}
+
+load_macos_brew() {
+  command -v brew >/dev/null 2>&1 && return 0
+  local prefix prefixes
+  read -r -a prefixes <<<"${DOTFILES_BREW_PREFIXES:-/opt/homebrew /usr/local}"
+  for prefix in ${prefixes[@]+"${prefixes[@]}"}; do
+    if [ -x "$prefix/bin/brew" ]; then
+      info "Loading Homebrew from $prefix into this run's PATH"
+      eval "$("$prefix/bin/brew" shellenv bash)"
+      return 0
+    fi
+  done
+  return 0
 }
 
 setup_homebrew() {
@@ -892,7 +916,11 @@ setup_homebrew() {
     test -d ~/.linuxbrew && eval "$(~/.linuxbrew/bin/brew shellenv)"
     test -d /home/linuxbrew/.linuxbrew && eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
     test -r ~/.bash_profile && echo "eval \$($(brew --prefix)/bin/brew shellenv)" >>~/.bash_profile
+  elif [ "$(uname)" == "Darwin" ]; then
+    load_macos_brew
   fi
+  command -v brew >/dev/null 2>&1 ||
+    error "brew is still not on PATH after the Homebrew step; open a new shell (or eval \"\$(<prefix>/bin/brew shellenv)\") and re-run './install.sh homebrew'"
 
   # install brew dependencies from Brewfile
   brew bundle --file="$DOTFILES/Brewfile"
@@ -906,10 +934,32 @@ setup_homebrew() {
 setup_shell() {
   title "Configuring shell"
 
-  [[ -n "$(command -v brew)" ]] && zsh_path="$(brew --prefix)/bin/zsh" || zsh_path="$(command -v zsh)"
-  if ! grep -qx "$zsh_path" /etc/shells; then
-    info "adding $zsh_path to /etc/shells"
-    echo "$zsh_path" | sudo tee -a /etc/shells
+  local zsh_path="" brew_zsh="" brew_prefix=""
+  local etc_shells="${DOTFILES_ETC_SHELLS:-/etc/shells}"
+  if command -v brew >/dev/null 2>&1; then
+    if brew_prefix="$(brew --prefix)" && [ -n "$brew_prefix" ]; then
+      brew_zsh="$brew_prefix/bin/zsh"
+    else
+      warning "brew --prefix failed; looking for zsh on PATH instead"
+    fi
+  fi
+  if [ -n "$brew_zsh" ] && [ -f "$brew_zsh" ] && [ -x "$brew_zsh" ]; then
+    zsh_path="$brew_zsh"
+  else
+    zsh_path="$(command -v zsh || true)"
+  fi
+  case "$zsh_path" in
+  /*) ;;
+  *) error "zsh not found (no Homebrew zsh and none on PATH); install zsh, then re-run './install.sh shell'" ;;
+  esac
+  if [ ! -f "$zsh_path" ] || [ ! -x "$zsh_path" ]; then
+    error "zsh path $zsh_path is not an executable file; refusing to add it to /etc/shells or pass it to chsh"
+  fi
+  info "using zsh at $zsh_path"
+
+  if ! grep -qx "$zsh_path" "$etc_shells"; then
+    info "adding $zsh_path to $etc_shells"
+    echo "$zsh_path" | sudo tee -a "$etc_shells"
   fi
 
   if [[ "$SHELL" != "$zsh_path" ]]; then
@@ -1060,12 +1110,13 @@ usage() {
 Usage: $(basename "$0") [--dry-run] [--non-interactive] <command>
 
 Commands:
-  backup           Back up existing dotfiles to ~/dotfiles-backup/
+  backup           Back up every real file or dir link/copy would write over to ~/dotfiles-backup/<timestamp>/
   clean            Remove symlinks created by link
   link             Create symlinks from config/ -> \$XDG_CONFIG_HOME, bin/ -> ~/bin, and
                    tracked config/{claude,codex,copilot} entries -> ~/.claude, ~/.codex, ~/.copilot
   copy             Copy configs instead of symlinking (useful for containers)
   codex-sync       Regenerate ~/.codex/config.toml from config.toml + config.local.toml
+  pi               Link tracked config/pi/agent entries into ~/.pi/agent (also run by link)
   skills           Link config/skills into every harness dir and ~/.claude/skills (also run by link)
   hooks            Install githooks/pre-commit via 'git config core.hooksPath'
   mcp              Install pinned MCP servers (mcp/*) into ~/.local/share/agent-mcp
