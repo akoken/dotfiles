@@ -7,8 +7,16 @@ work="$(mktemp -d)"
 trap 'chmod -R u+rwx "$work" 2>/dev/null; rm -rf "$work"' EXIT
 work="$(cd "$work" && pwd -P)"
 
+last_run=""
+
 fail() {
   echo "FAIL: $1" >&2
+  if [[ -n "$last_run" && -f "$last_run.log" ]]; then
+    echo "--- output of the last sbx-sync run ($last_run.log)" >&2
+    cat "$last_run.log" >&2
+    echo "--- sbx calls of that run" >&2
+    grep -E "^(exec|cp) | sh (recover|apply|reap) " "$last_run.sbx.log" | cut -c1-200 >&2 || true
+  fi
   exit 1
 }
 
@@ -185,6 +193,7 @@ run_sync_as() {
   local expect="$4"
   shift 4
   local status=0
+  last_run="$case_dir/$tag"
   : >"$case_dir/$tag.sbx.log"
   : >"$case_dir/$tag.violations"
   : >"$case_dir/$tag.copies"
