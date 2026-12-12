@@ -73,6 +73,30 @@ jobs:
       - name: No install/build hook, no duplicate hook, no OTEL entry while telemetry is off
         run: bash tests/claude-settings-hooks.sh
 
+  zshenv-dotfiles:
+    name: zshenv DOTFILES after copy and link (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Install zsh
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq zsh
+      - name: Drop group and other write from fpath dirs compaudit rejects
+        if: runner.os == 'Linux'
+        run: |
+          zsh -fc 'autoload -Uz compaudit; compaudit' | xargs -r -d '\n' sudo chmod go-w --
+          zsh -fc 'autoload -Uz compaudit; compaudit'
+      - name: No relative DOTFILES, PATH or fpath entry in a temporary HOME
+        run: bash tests/zshenv-dotfiles.sh
+
   agent-env-guard:
     # ubuntu: sh=dash, bash 5, zsh 5; macos: sh=bash 3.2, bash 3.2, zsh 5.
     # The shell corpus fails on a missing shell or an unmeasured profile.

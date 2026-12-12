@@ -23,7 +23,7 @@ md() {
 }
 
 prepend_path() {
-  [[ ! -d "$1" ]] && return
+  [[ "$1" == /* && -d "$1" ]] || return 0
 
   path=(
       $1
@@ -62,114 +62,10 @@ docker() {
     esac
 }
 
-# Local Coding Server and Client
-
-_local_coding_model_file() {
-    print -r -- "${XDG_STATE_HOME:-$HOME/.local/state}/local-coding/current-model"
-}
-
-lcs() {
-    if [[ -z "$1" ]]; then
-        echo "Usage: lcs <model-path> [ctx-size]" >&2
-        return 1
-    fi
-
-    local model_path="${1/#\~/$HOME}"
-    local ctx_size="${2:-128000}"
-
-    if [[ "$ctx_size" != <1-> ]]; then
-        echo "lcs: ctx-size must be a positive integer, got '$ctx_size'" >&2
-        return 1
-    fi
-    local model_name="${model_path##*/}"
-    local model_state_file="$(_local_coding_model_file)"
-
-    model_name="${model_name%.gguf}"
-    model_name="${model_name%.mlx}"
-
-    export LOCAL_CODING_MODEL="$model_name"
-
-    command mkdir -p "${model_state_file:h}" || return 1
-    print -r -- "$LOCAL_CODING_MODEL" >| "$model_state_file" || return 1
-
-    # Pass the key explicitly: llama-server otherwise falls back to whatever
-    # LLAMA_API_KEY the launching shell happens to carry, and a stale shell
-    # then enforces a key no current client knows.
-    llama-server --model "$model_path" \
-     --api-key "${LOCAL_API_KEY}" \
-     --n-gpu-layers 99 --ctx-size "$ctx_size" --flash-attn on \
-     --batch-size 512 --threads 8 --temp 0.6 --min-p 0.05 \
-     --top-p 0.95 --top-k 40 --spec-type draft-mtp \
-     --spec-draft-n-max 2 --host 127.0.0.1 --port 8081
-
-    # `status` is zsh's read-only alias of `$?`; assigning to it aborts the
-    # function before the cleanup below runs.
-    local rc=$?
-
-    command rm -f "$model_state_file"
-
-    return $rc
-}
-
-unalias ccl 2>/dev/null
-
-ccl() {
-    export ANTHROPIC_BASE_URL=http://localhost:8080
-
-    # Bypass the need to have an Anthropic login
-    export ANTHROPIC_AUTH_TOKEN="$LOCAL_API_KEY"
-
-    # Turn off telemetry shit
-    export BETA_TRACING_ENDPOINT=http://127.0.0.1/fakebullshituri
-    export ENABLE_ENHANCED_TELEMETRY_BETA=0
-    export CLAUDE_CODE_ENABLE_TELEMETRY=0
-    export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
-    export DISABLE_TELEMETRY=1
-
-    local model_state_file="$(_local_coding_model_file)"
-    local model_name="$LOCAL_CODING_MODEL"
-
-    if [[ -r "$model_state_file" ]]; then
-        IFS= read -r model_name < "$model_state_file"
-        export LOCAL_CODING_MODEL="$model_name"
-    fi
-
-    if [[ -z "$model_name" ]]; then
-        echo "LOCAL_CODING_MODEL is not set. Run 'lcs <model>' first." >&2
-        return 1
-    fi
-
-    claude --model "$model_name" "$@"
-}
-
-# Copilot CLI against a local llama.cpp server (BYOK mode). env-prefixed so the
-# provider vars stay scoped to this invocation instead of leaking into the shell
-# and hijacking later plain `copilot`/`cop` runs.
-cpl() {
-    env \
-        COPILOT_PROVIDER_TYPE="openai" \
-        COPILOT_PROVIDER_BASE_URL="http://127.0.0.1:8080/v1" \
-        COPILOT_PROVIDER_WIRE_API="completions" \
-        COPILOT_MODEL="Qwen3.6-35B-A3B-UD-Q8_K_XL.gguf" \
-        copilot "$@"
-}
-
-# q36_mlx/q38_mlx assume a ~/mlx_projects checkout and a ~/dflash-serve venv
-# that only exist on this machine (dflash/vllm aren't in the Brewfile either)
-# — moved to ~/.zsh_functions.local, see
+# Machine-only functions (local model servers and clients, project paths and
+# venvs that exist on one machine) live in ~/.zsh_functions.local, see
 # config/zsh/.zsh_functions.local.example for the template.
 [[ -f "$HOME/.zsh_functions.local" ]] && source "$HOME/.zsh_functions.local"
-
-q38_vllm() {
-    vllm serve mlx-community/Qwen3.8-27B-4bit \
-  --port 8081 \
-  --max-model-len 128000 \
-  --reasoning-parser qwen3 \
-  --enable-auto-tool-choice \
-  --tool-call-parser qwen3_coder \
-  --default-chat-template-kwargs '{"reasoning_effort": "low"}' \
-  --enable-prefix-caching
-}
 
 # Claude Code Remote Enabled
 ccr() { claude --dangerously-skip-permissions --remote-control --name "$@"; }

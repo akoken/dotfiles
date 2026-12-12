@@ -6,7 +6,7 @@ source "$ZDOTDIR/.zsh_functions"
 
 prepend_path "${HOMEBREW_PREFIX:-/usr/local}/opt/grep/libexec/gnubin"
 prepend_path "${HOMEBREW_PREFIX:-/usr/local}/sbin"
-prepend_path $DOTFILES/bin
+prepend_path "${DOTFILES:+$DOTFILES/bin}"
 prepend_path $HOME/bin
 prepend_path $HOME/.local/bin
 prepend_path $HOME/.venv-vllm-metal/bin
