@@ -9,7 +9,7 @@ fi
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT
 sys_path="/usr/bin:/bin:/usr/sbin:/sbin"
 user="$(id -un)"
 failed=""

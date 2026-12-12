@@ -29,10 +29,60 @@ git -C "$repo" ls-files -z -- install.sh config |
 printf '#!/bin/sh\n' >"$fake/bin/placeholder"
 chmod +x "$fake/bin/placeholder"
 
+exec 3>&1
+guard="$work/guard"
+guard_brew="$work/guard-brew"
+no_brew_prefix="$work/no-system-brew-prefix"
+mkdir -p "$guard" "$guard_brew" "$no_brew_prefix"
+for name in sudo chsh; do
+  printf '#!/bin/sh\necho "UNEXPECTED %s $*" >>"%s/guard.log"\nexit 97\n' "$name" "$work" >"$guard/$name"
+  chmod +x "$guard/$name"
+done
+printf '#!/bin/sh\necho "UNEXPECTED brew $*" >>"%s/guard.log"\nexit 97\n' "$work" >"$guard_brew/brew"
+chmod +x "$guard_brew/brew"
+base_path="$guard_brew:$guard:$sys_path"
+
+preflight() {
+  local path="$1" prefixes="$2" name resolved shown="" prefix
+  for name in brew sudo chsh; do
+    resolved="$(env -i PATH="$path" /bin/sh -c "command -v $name" || true)"
+    case "$resolved" in
+    "$work"/*) ;;
+    "")
+      [ "$name" = brew ] || { echo "FAIL: preflight: $name does not resolve to a stand-in under PATH=$path" >&3; exit 1; }
+      ;;
+    *)
+      echo "FAIL: preflight: $name resolves to the real $resolved under PATH=$path" >&3
+      exit 1
+      ;;
+    esac
+    shown="$shown $name=${resolved:-absent}"
+  done
+  for prefix in $prefixes; do
+    case "$prefix" in
+    "$work"/*) ;;
+    *)
+      echo "FAIL: preflight: fixed-prefix lookup points outside the test dir: $prefix" >&3
+      exit 1
+      ;;
+    esac
+  done
+  echo "    preflight:${shown//$work/\$W} DOTFILES_BREW_PREFIXES=${prefixes//$work/\$W}" >&3
+}
+
+if (preflight "$sys_path" "$no_brew_prefix") 3>/dev/null; then
+  fail "preflight accepted PATH=$sys_path, where sudo and chsh are the real binaries"
+fi
+if (preflight "$base_path" "/opt/homebrew /usr/local") 3>/dev/null; then
+  fail "preflight accepted the system Homebrew prefixes"
+fi
+preflight "$base_path" "$no_brew_prefix"
+
 run_install() {
-  local home="$1" path="$2"
-  shift 2
-  env -i HOME="$home" PATH="$path" GIT_CONFIG_NOSYSTEM=1 "$@"
+  local home="$1" path="$2" prefixes="$3"
+  shift 3
+  preflight "$path" "$prefixes"
+  env -i HOME="$home" PATH="$path" GIT_CONFIG_NOSYSTEM=1 DOTFILES_BREW_PREFIXES="$prefixes" "$@"
 }
 
 skill_count="$(find "$fake/config/skills" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')"
@@ -41,7 +91,7 @@ skill_count="$(find "$fake/config/skills" -mindepth 1 -maxdepth 1 -type d | wc -
 test_copy_skills() {
   local home="$work/copy-home" log="$work/copy.log" dir links dirs missing broken
   mkdir -p "$home"
-  run_install "$home" "$sys_path" "$bash_bin" "$fake/install.sh" copy >"$log" 2>&1 ||
+  run_install "$home" "$base_path" "$no_brew_prefix" "$bash_bin" "$fake/install.sh" copy >"$log" 2>&1 ||
     { show_log "$log"; fail "install.sh copy exited non-zero"; }
   for dir in .codex/skills .copilot/skills .claude/skills; do
     links="$(find "$home/$dir" -type l | wc -l | tr -d ' ')"
@@ -97,7 +147,7 @@ shell_case() {
     chmod +x "$prefix/bin/zsh"
   fi
   set +e
-  run_install "$home" "$bin:$sys_path" SHELL=/bin/false "$bash_bin" "$fake/install.sh" shell >"$log" 2>&1
+  run_install "$home" "$bin:$guard:$sys_path" "$no_brew_prefix" SHELL=/bin/false "$bash_bin" "$fake/install.sh" shell >"$log" 2>&1
   SHELL_RC=$?
   set -e
   SHELL_CALLS="$calls"
@@ -177,7 +227,7 @@ test_homebrew() {
   : >"$calls"
   write_standin_installer "$bin" "$prefix" "$calls" 1
   set +e
-  run_install "$home" "$bin:$sys_path" HOMEBREW_PREFIX="$prefix" HOMEBREW_NO_AUTO_UPDATE=1 "$bash_bin" "$fake/install.sh" homebrew >"$log" 2>&1
+  run_install "$home" "$bin:$guard:$sys_path" "$prefix" HOMEBREW_NO_AUTO_UPDATE=1 "$bash_bin" "$fake/install.sh" homebrew >"$log" 2>&1
   rc=$?
   set -e
   [ "$rc" = 0 ] || { show_log "$log"; fail "install.sh homebrew exited $rc after a fresh macOS Homebrew install"; }
@@ -185,11 +235,6 @@ test_homebrew() {
   grep -qF "brew bundle --file=$fake/Brewfile" "$calls" || fail "brew bundle did not run:"$'\n'"$(cat "$calls")"
   grep -q '^fzf-install ' "$calls" || fail "fzf install did not run:"$'\n'"$(cat "$calls")"
   pass "homebrew puts a freshly installed brew on PATH for the rest of the run (Darwin stand-in)"
-
-  if [ -x /opt/homebrew/bin/brew ] || [ -x /usr/local/bin/brew ]; then
-    echo "note: a real Homebrew sits at a fixed macOS prefix on this host; the brew-still-missing case runs only on hosts without one"
-    return 0
-  fi
 
   base="$work/brew-missing"
   bin="$base/bin"
@@ -201,7 +246,7 @@ test_homebrew() {
   : >"$calls"
   write_standin_installer "$bin" "$prefix" "$calls" 0
   set +e
-  run_install "$home" "$bin:$sys_path" HOMEBREW_PREFIX="$prefix" HOMEBREW_NO_AUTO_UPDATE=1 "$bash_bin" "$fake/install.sh" homebrew >"$log" 2>&1
+  run_install "$home" "$bin:$guard:$sys_path" "$prefix" HOMEBREW_NO_AUTO_UPDATE=1 "$bash_bin" "$fake/install.sh" homebrew >"$log" 2>&1
   rc=$?
   set -e
   [ "$rc" = 1 ] || { show_log "$log"; fail "install.sh homebrew exited $rc when no brew exists after the installer; expected 1"; }
@@ -238,7 +283,7 @@ PY
 git_in_home() {
   local home="$1"
   shift
-  env -i HOME="$home" XDG_CONFIG_HOME="$home/xdg" GIT_CONFIG_NOSYSTEM=1 PATH="$sys_path" "$@"
+  env -i HOME="$home" XDG_CONFIG_HOME="$home/xdg" GIT_CONFIG_NOSYSTEM=1 PATH="$base_path" DOTFILES_BREW_PREFIXES="$no_brew_prefix" "$@"
 }
 
 test_git() {
@@ -254,6 +299,7 @@ test_git() {
     fail "git config user.name failed before setup_git (a missing ~/.gitconfig-local must be harmless)"
   [ -n "$name" ] || fail "tracked .gitconfig yields no user.name"
 
+  preflight "$base_path" "$no_brew_prefix"
   git_in_home "$home" "$py" -I "$work/pty_drive.py" $'Test User\ntest@example.invalid\ntestuser\nn' \
     "$bash_bin" "$fake/install.sh" git >"$log" 2>&1 ||
     { show_log "$log"; fail "install.sh git exited non-zero"; }
@@ -283,7 +329,7 @@ test_backup() {
   local home="$work/backup-home" lhome="$work/backup-linkhome" log="$work/backup.log" p
   local dirs first second leftover expected
   mkdir -p "$home" "$lhome"
-  run_install "$home" "$sys_path" "$bash_bin" "$fake/install.sh" copy >"$log" 2>&1 ||
+  run_install "$home" "$base_path" "$no_brew_prefix" "$bash_bin" "$fake/install.sh" copy >"$log" 2>&1 ||
     { show_log "$log"; fail "install.sh copy (backup fixture) exited non-zero"; }
   mkdir -p "$home/.claude/projects/p" "$home/.codex/sessions" "$home/.copilot/session-state" "$home/.pi/agent/sessions"
   dd if=/dev/zero of="$home/.claude/projects/p/transcript.jsonl" bs=1024 count=8192 2>/dev/null
@@ -292,16 +338,16 @@ test_backup() {
   printf '{}\n' >"$home/.pi/agent/sessions/s.jsonl"
   printf 'machine\n' >"$home/.vimrc"
 
-  run_install "$lhome" "$sys_path" "$bash_bin" "$fake/install.sh" link >"$log" 2>&1 ||
+  run_install "$lhome" "$base_path" "$no_brew_prefix" "$bash_bin" "$fake/install.sh" link >"$log" 2>&1 ||
     { show_log "$log"; fail "install.sh link (manifest fixture) exited non-zero"; }
   (cd "$lhome" && find . \( -type l -o -type f \) ! -name .DS_Store | sed 's#^\./##' | sort) >"$work/link-targets"
   [ -s "$work/link-targets" ] || fail "link created no targets; manifest comparison would be vacuous"
 
-  run_install "$home" "$sys_path" "$bash_bin" "$fake/install.sh" --dry-run backup >"$log" 2>&1 ||
+  run_install "$home" "$base_path" "$no_brew_prefix" "$bash_bin" "$fake/install.sh" --dry-run backup >"$log" 2>&1 ||
     { show_log "$log"; fail "install.sh --dry-run backup exited non-zero"; }
   [ ! -e "$home/dotfiles-backup" ] || fail "--dry-run backup created ~/dotfiles-backup"
 
-  run_install "$home" "$sys_path" "$bash_bin" "$fake/install.sh" backup >"$log" 2>&1 ||
+  run_install "$home" "$base_path" "$no_brew_prefix" "$bash_bin" "$fake/install.sh" backup >"$log" 2>&1 ||
     { show_log "$log"; fail "install.sh backup exited non-zero"; }
   dirs="$(find "$home/dotfiles-backup" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')"
   [ "$dirs" = 1 ] || fail "expected one timestamped dir under ~/dotfiles-backup, found $dirs"
@@ -325,7 +371,7 @@ test_backup() {
   echo "    synthetic home: $(du -sk "$home" | cut -f1) KiB without backup, transcripts $(du -sk "$home/.claude/projects" | cut -f1) KiB"
   echo "    backup: $(du -sk "$first" | cut -f1) KiB, $expected managed entries"
 
-  run_install "$home" "$sys_path" "$bash_bin" "$fake/install.sh" backup >"$log" 2>&1 ||
+  run_install "$home" "$base_path" "$no_brew_prefix" "$bash_bin" "$fake/install.sh" backup >"$log" 2>&1 ||
     { show_log "$log"; fail "second install.sh backup exited non-zero"; }
   dirs="$(find "$home/dotfiles-backup" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')"
   [ "$dirs" = 2 ] || fail "a second backup must land in a new timestamped dir; found $dirs dir(s)"
@@ -358,5 +404,6 @@ for case in test_usage test_copy_skills test_shell test_homebrew test_git test_b
   set -e
   [ "$rc" = 0 ] || failed="$failed $case"
 done
+[ ! -s "$work/guard.log" ] || fail "a guard stand-in was called:"$'\n'"$(cat "$work/guard.log")"
 [ -z "$failed" ] || fail "install.sh behaviour:$failed"
 echo "PASS: install.sh behaviour"

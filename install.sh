@@ -883,9 +883,10 @@ setup_git() {
 
 load_macos_brew() {
   command -v brew >/dev/null 2>&1 && return 0
-  local prefix
-  for prefix in "${HOMEBREW_PREFIX:-}" /opt/homebrew /usr/local; do
-    if [ -n "$prefix" ] && [ -x "$prefix/bin/brew" ]; then
+  local prefix prefixes
+  read -r -a prefixes <<<"${DOTFILES_BREW_PREFIXES:-/opt/homebrew /usr/local}"
+  for prefix in ${prefixes[@]+"${prefixes[@]}"}; do
+    if [ -x "$prefix/bin/brew" ]; then
       info "Loading Homebrew from $prefix into this run's PATH"
       eval "$("$prefix/bin/brew" shellenv bash)"
       return 0
