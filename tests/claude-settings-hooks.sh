@@ -52,6 +52,10 @@ JQ
 check() {
   local problems shape status
   [ -f "$1" ] || { echo "missing file: $1"; return 1; }
+  if [ "$(head -c 3 "$1" | od -An -tx1 | tr -d ' \n')" = "efbbbf" ]; then
+    echo "UTF-8 BOM is not allowed: $1"
+    return 1
+  fi
   status=0
   shape=$(jq -es 'length == 1 and (.[0] | type == "object")' "$1" 2>&1) || status=$?
   case "$status" in
@@ -137,6 +141,8 @@ echo '[]' >"$work/array.json"
 expect_fail "array instead of an object" "$work/array.json" "not exactly one JSON object"
 printf '{}\n{}\n' >"$work/two.json"
 expect_fail "two JSON documents" "$work/two.json" "not exactly one JSON object"
+{ printf '\357\273\277'; cat "$base"; } >"$work/bom.json"
+expect_fail "healthy settings behind a UTF-8 BOM" "$work/bom.json" "UTF-8 BOM is not allowed"
 
 out=$(check "$target") || fail "$target:
 $out"
