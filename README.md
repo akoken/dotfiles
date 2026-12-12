@@ -113,7 +113,7 @@ dotfiles/
 | `backup`     | Back up existing dotfiles to `~/dotfiles-backup/` |
 | `clean`      | Remove symlinks created by `link` (including `~/.zshenv` and `~/bin`) |
 | `link`       | Create symlinks from `config/` → `~/.config/`, `bin/` → `~/bin`, `config/git/.gitconfig`, `config/git/.gitignore` and `config/AGENTS.md` → `~/`, and tracked `config/{claude,codex,copilot}` entries → `~/.claude`, `~/.codex`, `~/.copilot` (refuses, without touching anything, when a real file or an old-layout symlink is in the way) |
-| `copy`       | Copy configs instead of symlinking (useful for containers) |
+| `copy`       | Copy configs instead of symlinking (useful for containers); `DOTFILES` stays unset there, since a copied `~/.zshenv` resolves into no dotfiles tree |
 | `codex-sync` | Regenerate `~/.codex/config.toml` from `config.toml` + `config.local.toml` |
 | `skills`     | Link `config/skills/` into every `config/<harness>/skills/` and `~/.claude/skills/` (also run by `link`) |
 | `hooks`      | Install `githooks/pre-commit` via `git config core.hooksPath` |
@@ -176,11 +176,19 @@ interactive shell does not inherit any of them.
    the value on stdout for a caller to capture. On failure it prints one short
    line on stderr (never the value, never the token), nothing on stdout, and
    exits non-zero.
-3. `bin/with-secret <item> <VAR> <command> [args...]` captures that value,
-   removes the other managed keys (`CONTEXT7_API_KEY`, `OBSS_LLM_API_KEY`,
-   `OPENROUTER_API_KEY`, `XAI_API_KEY`, `JIRA_API_TOKEN`) and
-   `OP_SERVICE_ACCOUNT_TOKEN` from its environment, sets `VAR` and `exec`s
-   the command. The command (and its children) is the only process that gets
+   It runs both tools from fixed absolute paths and never looks them up on
+   `PATH`: `security` is `/usr/bin/security`, and `op` is the first of
+   `/opt/homebrew/bin/op` and `/usr/local/bin/op` that is an executable
+   file. A project directory early on `PATH` (for example one a direnv
+   `.envrc` adds with `PATH_add`) therefore cannot receive the service
+   account token. If a tool is at none of its paths, it fails before reading
+   the Keychain and names every path it tried; an `op` installed elsewhere
+   needs a link at one of those paths. Nothing in the caller's environment
+   can change these paths: they are two literal lines in the script.
+3. `bin/with-secret <item> <VAR> <command> [args...]` captures that value
+   through the `secret-get` next to it (never one found on `PATH`),
+   removes every managed name (see [Managed key names](#managed-key-names))
+   from its environment, sets `VAR` and `exec`s the command. The command (and its children) is the only process that gets
    the key, and only that key; the calling shell gets nothing. If the key
    cannot be read, the command is not started. All three scripts turn off an
    inherited `xtrace` (`SHELLOPTS=xtrace`, `bash -x`) before reading anything.
@@ -197,6 +205,50 @@ interactive shell does not inherit any of them.
    | Codex Context7 MCP | `context7` → `CONTEXT7_API_KEY` | `config/codex/config.toml` runs `bin/context7-mcp`, which starts the pinned server by absolute path through `with-secret`; the key is in that server's environment only, never on argv and never in Codex's own environment |
    | OpenCode Context7 MCP | `context7` → `CONTEXT7_API_KEY` | `config/opencode/opencode.json`, same `bin/context7-mcp` launch as Codex |
    | Claude Code Context7 MCP (HTTP) | `context7` → `Authorization` header | `headersHelper` running `bin/context7-headers`; no static header in `~/.claude.json` |
+
+### Managed key names
+
+`bin/agent-keys.list` holds the managed names and is the one source the
+scripts read; the marked list below is a copy that `tests/agent-keys.sh`
+keeps identical to it. `bin/secret-get` removes all of them from the
+environment of its one `op` call (then sets the service account token for
+it), `bin/with-secret` removes all of them before it sets its one target
+variable, and `bin/agent-env-tripwire` reports each one that is set in a
+session.
+
+All three read the file with one line grammar: every line is one name made
+of `A`-`Z`, `0`-`9` and `_`, not starting with a digit, and ends in a
+line feed (the last line may leave it out). Any other byte (a NUL, a
+carriage return, a tab, a space, a lower-case or non-ASCII letter) or an
+empty line makes the whole list invalid; no reader skips or splits a bad
+line. A list that is missing, unreadable, empty or invalid makes
+`secret-get` and `with-secret` fail before they read anything or start a
+command; the tripwire still runs its suffix check and says that the list
+could not be read.
+
+Each script looks for the list next to itself: `secret-get` and
+`with-secret` in the directory of the path they were started through (a link
+is not followed), the tripwire next to its resolved path. `./install.sh` links the whole `bin/` directory as
+`~/bin`, so all three find it. If you link single scripts into a directory
+of your own instead, link `bin/agent-keys.list` there too; without it
+`secret-get` and `with-secret` fail.
+
+<!-- agent-keys.list:begin -->
+- `CONTEXT7_API_KEY`: Context7 MCP server (`bin/context7-mcp`)
+- `COPILOT_PROVIDER_API_KEY`: Copilot CLI custom provider key (`copilot-obss`)
+- `JIRA_API_TOKEN`: jira-cli (`jira`)
+- `LLAMA_CPP_API_KEY`: Codex `llama_cpp` model provider (`config/codex/config.toml`)
+- `LOCAL_API_KEY`: local llama.cpp server and Claude Code against it (`lcs`, `ccl` in `config/zsh/.zsh_functions`)
+- `OBSS_LLM_API_KEY`: Qwen Code with the OBSS LLM provider (`qwen`, `with-obss-llm`)
+- `OPENROUTER_API_KEY`: Qwen Code with the OpenRouter provider (`qwen-or`, `with-openrouter`)
+- `OP_SERVICE_ACCOUNT_TOKEN`: 1Password service account token, set by `secret-get` for its one `op` call only
+- `XAI_API_KEY`: Grok CLI (`grok`)
+<!-- agent-keys.list:end -->
+
+So a command started through `with-secret` gets none of these from its
+caller except its own target. For example `with-obss-llm codex` started from
+a shell that holds `LLAMA_CPP_API_KEY` runs without it, and a script started
+with `with-openrouter` does not see `LOCAL_API_KEY`.
 
 The stdio Context7 server never runs through `npx`: `npx` prefers a
 same-named package from the current project's `node_modules`, so any project
@@ -266,7 +318,28 @@ OpenRouter, restart Qwen Code through the other wrapper; one session never
 holds both keys.
 
 `tests/agent-keys.sh` (CI job "Agent key wrappers") checks all of this with a
-fake `op`, `security`, `npm` and `npx` and synthetic values: each wrapper
+fake `op`, `security`, `npm` and `npx` and synthetic values. Because
+`secret-get` never consults `PATH`, the test runs a copy of `bin/` in a
+temporary directory whose `secret-get` differs from the tracked one in
+exactly its two tool path lines, which point at the fakes; the copy holds no
+real tool path, so no case can reach the real Keychain or 1Password CLI.
+Same-named fakes first on `PATH` must never be called: not on success, not
+when a tool is missing from its fixed paths (the error names every path
+tried, and the Keychain is not read when `op` is missing), and `with-secret`
+without its sibling `secret-get` fails instead of using one from `PATH`.
+The managed list is checked for parity: every name in it is stripped from
+`op` and from a wrapped child and reported by the tripwire, a name added to
+a copy of the list reaches all three, no consumer script spells a listed name
+in its code, the list in [Managed key names](#managed-key-names) must match
+`bin/agent-keys.list` name for name, and a missing, empty or unreadable
+list, and the same set of malformed byte samples (a NUL line, a NUL inside
+a name, a vertical tab, a form feed, CRLF and CR line ends, an empty line, a
+tab, a space, lower case, a leading digit, a non-ASCII byte), fails closed
+in each of the three on its own: `with-secret` is checked next to a
+recording stand-in for `secret-get`, so a getter refusal cannot hide its
+own. The names the audit added (`COPILOT_PROVIDER_API_KEY`,
+`LLAMA_CPP_API_KEY`, `LOCAL_API_KEY`) are also pinned in the test itself,
+so dropping one from both the list and this README still fails. Each wrapper
 passes exactly its own variable to its child and nothing to the parent shell
 (under bash and zsh), even when the starting environment still carries the
 other keys and the service account token; the `qwen` and `qwen-or` wrappers also pass their arguments
@@ -301,9 +374,9 @@ reaches the user as the hook's `systemMessage` and the model as
 A name is reported when it is set (even empty), is made of ASCII letters,
 digits and `_`, and:
 
-- is one of the former global keys or the service account token
-  (`CONTEXT7_API_KEY`, `JIRA_API_TOKEN`, `OBSS_LLM_API_KEY`,
-  `OPENROUTER_API_KEY`, `XAI_API_KEY`, `OP_SERVICE_ACCOUNT_TOKEN`), or
+- is a managed name from `bin/agent-keys.list` (see
+  [Managed key names](#managed-key-names)), read from the `agent-keys.list`
+  next to the script's resolved path, or
 - ends, in upper case, in `_API_KEY`, `_APIKEY`, `_TOKEN`, `_SECRET`,
   `_SECRET_KEY` or `_PASSWORD`,
 
@@ -311,8 +384,11 @@ unless it is excluded as not a secret for this purpose:
 `CLAUDE_CODE_MESSAGING_TOKEN` (a session-scoped token Claude Code sets for its
 own children) and git's `GIT_CONFIG_KEY_<n>` / `GIT_CONFIG_VALUE_<n>`
 configuration pairs. Exclusions are exact names, never prefixes, so for
-example `CLAUDE_CODE_OAUTH_TOKEN` is still reported. The lists live at the top
-of the script.
+example `CLAUDE_CODE_OAUTH_TOKEN` is still reported. The suffixes and
+exclusions live at the top of the script. If `agent-keys.list` cannot be
+read (missing, unreadable, empty or outside the line grammar in
+[Managed key names](#managed-key-names)), it still reports suffix matches and adds a warning that the managed
+names were not checked, also when nothing else matched.
 
 It is a hook rather than an `install.sh` check because the drift lives in the
 environment of an already running agent, which only a check inside that
@@ -347,13 +423,20 @@ behaves the same.
    `secret-get <item>`.
 3. Give its consumer a wrapper in `config/zsh/.zsh_agent_keys`, for example
    `mytool() { with-secret myitem MYTOOL_API_KEY mytool "$@"; }`. If the new
-   variable should also be stripped from other consumers, add it to the
-   managed list in `bin/with-secret` and `bin/secret-get`. An MCP server gets
+   variable should also be stripped from other consumers, add it to
+   `bin/agent-keys.list` (sorted, one name per line) and to the list in
+   [Managed key names](#managed-key-names); `tests/agent-keys.sh` fails
+   while the two differ. An MCP server gets
    a pinned install under `mcp/<name>/` and a launcher like
    `bin/context7-mcp` that starts it by absolute path through `with-secret`;
    never launch it with `npx` or a bare name a project could shadow.
    Never add an `export` of the key anywhere, and never pass it as a command
-   line flag.
+   line flag. Machine-local wrappers in `~/.zsh_functions.local` follow the
+   same rule: `config/zsh/.zsh_functions.local.example` shows the prefix
+   assignment form in front of the external program (`VAR=value command \tool`)
+   for a local model server and client. `command \` matters: before a shell
+   function of the same name, zsh with `POSIX_BUILTINS` keeps the assignments
+   exported in the calling shell.
 4. Extend `tests/agent-keys.sh` for the new consumer.
 
 ### Residual risks
@@ -390,6 +473,10 @@ behaves the same.
 - The Claude Code helper's output is held by Claude Code for that connection,
   so the Context7 key is in Claude Code's memory (not its environment) while
   the server is connected.
+- The fixed tool paths stop a project directory on `PATH` from receiving the
+  service account token. They do not stop code running as you that can write
+  to `/opt/homebrew/bin` or `/usr/local/bin` (Homebrew owns those as your
+  user) from replacing `op` there.
 - Anyone who can run commands as you can run `secret-get` and read every key
   in the `agent-keys` vault (but nothing outside it). The command guard refuses
   `secret-get` to an agent when the command spells the name, and only as a
@@ -556,14 +643,33 @@ What it refuses in a worker session:
   `CLAUDE.md`, agents, commands, skills, plugins, keybindings) and
   `~/.claude.json`, under any `~/.codex*` (`config.toml`, `hooks.json`,
   `AGENTS.md`, rules, skills, agents), `~/AGENTS.md`, `~/CLAUDE.md`, shell
-  rc files, LaunchAgents, and firstmate's per-task guard files. Each path is
-  checked against `HOME` and `FM_HOME` both as written and with symlinks
-  resolved. Class paths are compared case-insensitively, because the default
+  rc files, LaunchAgents, firstmate's per-task guard files, and the hook
+  executables `config/claude/settings.json` runs (`agent-config-guard`,
+  `agent-env-guard`, `agent-env-tripwire`). Each path is checked against
+  `HOME` and `FM_HOME` both as written and with symlinks resolved. Class paths are compared case-insensitively, because the default
   macOS file system treats `.Claude/Settings.json` as the same file. Copies
   under temporary directories and inside the task's own data directory are
   scratch and pass. The data directory matches with exact case, both as
   written under `FM_HOME` and resolved, and only when the directory itself
   is not a symlink.
+- A write to a hook executable, at either of its two places: the installed
+  path `~/bin/<hook>`, and the file that path resolves to, which with the
+  `install.sh link` layout is `bin/<hook>` in the checkout `~/bin` links to.
+  The guard resolves `~/bin/<hook>` for each user home when it runs and
+  checks whether the write target resolves to exactly that path, or else is
+  the same file system entry: the same device and inode, or for a file that does not exist yet the same directory
+  and name, with case folded only where that directory's file system folds
+  case. So the link, the resolved path, a relative path, a path through any
+  other symlink and a hard link reach the same decision, and a hook file
+  that is missing is still protected against being created. Only that one
+  checkout is protected: the same file in any other copy of this
+  repository, such as a task's own worktree, is a different entry and stays
+  writable, even when its path differs only by case (`Repo` and `repo` on a
+  case-sensitive volume). That is how a change to the guards is delivered.
+  After `install.sh copy` the copied `~/bin/<hook>` is the protected file
+  and the checkout is not. The hook names are a fixed list in the guard
+  (`HOOK_NAMES`); a hook added to `config/claude/settings.json` under a new
+  name must be added there too, and a test fails until it is.
 - Any write to a task grant record (`$FM_HOME/data/<task>/brief.md` or
   `launch-brief.md`). No grant line covers these. When `FM_HOME` is unset or
   relative, any `data/<task>/brief.md` or `launch-brief.md` and any
@@ -595,11 +701,14 @@ the exact lines to ask for, and never quotes file content.
 
 What it does not cover: writes made through a shell (`Bash`, scripts,
 interpreters), Codex sessions (decision 1b leaves Codex to detection by the
-weekly conduct report), hard links, and a write to the file a user-level
-symlink points at, for example this repo's `config/claude/settings.json` in
-the checkout that `~/.claude/settings.json` links to: that path is not in
-the class list. It is a guard against accidental and careless edits, not a
-security boundary against a hostile process.
+weekly conduct report), hard links to protected files other than the hook
+executables, a file a hook executable reads or runs (the three hooks use
+only the Python standard library today), and, except for the hook
+executables, a write to the file a user-level symlink points at, for
+example this repo's `config/claude/settings.json` in the checkout that
+`~/.claude/settings.json` links to: that path is not in the class list. It
+is a guard against accidental and careless edits, not a security boundary
+against a hostile process.
 
 Activation: `install.sh link` links `bin/` to `~/bin` and
 `config/claude/settings.json` registers the hook. Tests:
@@ -612,10 +721,11 @@ The shell environment is managed through [Zinit](https://github.com/zdharma-cont
 
 | File               | Purpose |
 |--------------------|---------|
-| `.zshenv`          | Sets `XDG_CONFIG_HOME`, `EDITOR`, `DOTFILES`, history, and PATH |
+| `.zshenv`          | Sets `XDG_CONFIG_HOME`, `ZDOTDIR`, `EDITOR`, `DOTFILES` (the absolute root of the dotfiles tree `.zshenv` resolves into, checked by its `install.sh`, `config/zsh/.zshrc` and `config/zsh/.zsh_functions`; unset when `~/.zshenv` is a copy) and `fpath`; history and `PATH` are set in `.zshrc` |
 | `.zshrc`           | Loads plugins, completions, key bindings, and tool integrations |
 | `.zsh_aliases`     | Shell, git, tmux, and tool aliases |
-| `.zsh_functions`   | Helper functions (`g`, `md`, `docker open/close/flush`, etc.) |
+| `.zsh_functions`   | Helper functions (`g`, `md`, `docker open/close/flush`, etc.); `prepend_path` ignores relative and missing directories; sources `~/.zsh_functions.local` |
+| `.zsh_functions.local.example` | Template for `~/.zsh_functions.local`, the untracked machine-only functions (local model servers and clients, one machine's project paths and venvs); its examples pass a key only in one process's environment |
 | `.zsh_agent_keys`  | Per-command API key wrappers (`grok`, `jira`, `qwen`, `qwen-or`, `copilot-obss`, `with-openrouter`, `with-obss-llm`), see [Agent Keys](#agent-keys) |
 | `.zprofile`        | Homebrew and tool-specific PATH setup |
 
@@ -687,6 +797,7 @@ Custom scripts in `bin/` are symlinked to `~/bin` and available on `$PATH`:
 
 | Script               | Description |
 |----------------------|-------------|
+| `agent-keys.list`    | The managed agent key names (data, not a script), see [Agent Keys](#managed-key-names) |
 | `agent-env-tripwire` | Claude Code `SessionStart` hook: warn, by name only, about credential-like variables in the session, see [Agent Keys](#session-environment-tripwire) |
 | `brew-why`           | List installed packages and their dependents |
 | `context7-config-check` | Check agent configs for a static Context7 key (`install.sh doctor`), see [Agent Keys](#agent-keys) |

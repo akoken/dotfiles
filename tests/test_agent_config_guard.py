@@ -18,6 +18,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 GUARD = pathlib.Path(
     os.environ.get("AGENT_CONFIG_GUARD_UNDER_TEST")
@@ -25,6 +26,7 @@ GUARD = pathlib.Path(
 )
 MARKER = "SYNTH-MARKER-config-guard-91d2"
 TASK = "task-a"
+HOOKS = ("agent-config-guard", "agent-env-guard", "agent-env-tripwire")
 
 
 def load_guard():
@@ -392,6 +394,227 @@ class CanonicalRoots(GuardCase):
         target = self.sb.wt + "/.mcp.json"
         self.sb.brief("FM-GRANT v1 dispatch agent-config create " + target)
         self.assertAllowed(self.verdict(payload(target), env=self.sb.environ(FM_HOME=link_fm)))
+
+
+class HookExecutables(GuardCase):
+    def setUp(self):
+        super().setUp()
+        self.checkout = self.sb.root + "/dotfiles"
+        for base in (self.checkout, self.sb.wt):
+            for name in HOOKS + ("agent-keys", "git-graph"):
+                self.sb.touch("%s/bin/%s" % (base, name))
+        os.symlink(self.checkout + "/bin", self.sb.home + "/bin")
+        self.sb.brief()
+
+    def installed(self, name):
+        return "%s/bin/%s" % (self.sb.home, name)
+
+    def target(self, name):
+        return "%s/bin/%s" % (self.checkout, name)
+
+    def test_names_are_the_hooks_settings_json_registers(self):
+        settings = pathlib.Path(__file__).resolve().parent.parent / "config" / "claude" / "settings.json"
+        with open(settings) as fh:
+            config = json.load(fh)
+        registered = set()
+        for groups in config["hooks"].values():
+            for group in groups:
+                for hook in group["hooks"]:
+                    command = hook.get("command", "")
+                    if command.startswith('"$HOME/bin/'):
+                        registered.add(command[len('"$HOME/bin/'):].split('"')[0])
+        self.assertEqual(registered, set(HOOKS))
+
+    def test_installed_hook_path_is_denied(self):
+        for name in HOOKS:
+            for tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+                with self.subTest(name=name, tool=tool):
+                    reason = self.assertDenied(self.verdict(payload(self.installed(name), tool)))
+                    self.assertIn("agent-hook", reason)
+                    self.assertIn("agent-config modify " + self.installed(name), reason)
+
+    def test_repository_file_the_installed_hook_resolves_to_is_denied(self):
+        other = self.sb.root + "/other-link"
+        os.symlink(self.checkout, other)
+        file_link = self.sb.wt + "/guard-link"
+        for name in HOOKS:
+            if os.path.lexists(file_link):
+                os.remove(file_link)
+            os.symlink(self.target(name), file_link)
+            spellings = [
+                (self.target(name), None),
+                ("%s/bin/%s" % (other, name), None),
+                ("../dotfiles/bin/" + name, self.sb.wt),
+                ("bin/" + name, self.checkout),
+                ("%s/bin/../bin/%s" % (self.sb.home, name), None),
+                (self.checkout + "/bin/./" + name, None),
+                (file_link, None),
+            ]
+            for path, cwd in spellings:
+                with self.subTest(name=name, path=path, cwd=cwd):
+                    self.assertIn("agent-hook", self.assertDenied(self.verdict(payload(path, "Edit", cwd=cwd))))
+            reason = self.assertDenied(self.verdict(payload(self.target(name), "Edit")))
+            self.assertIn("agent-config modify " + self.target(name), reason)
+
+    def test_both_targets_are_denied_end_to_end(self):
+        for name in HOOKS:
+            for path in (self.installed(name), self.target(name)):
+                with self.subTest(path=path):
+                    reason = self.assertDenied(run_guard(payload(path, "Edit"), self.sb.environ()))
+                    self.assertIn("agent-hook", reason)
+
+    def test_task_disposable_copy_stays_writable(self):
+        for name in HOOKS:
+            path = "%s/bin/%s" % (self.sb.wt, name)
+            for tool in ("Write", "Edit"):
+                with self.subTest(name=name, tool=tool):
+                    self.assertAllowed(self.verdict(payload(path, tool)))
+            self.assertAllowed(self.verdict(payload("bin/" + name, "Edit", cwd=self.sb.wt)))
+            self.assertIsNone(run_guard(payload(path, "Edit"), self.sb.environ()))
+
+    def test_other_files_beside_the_hooks_stay_writable(self):
+        for base in (self.sb.home, self.checkout):
+            for name in ("agent-keys", "git-graph", "agent-config-guard.bak", "agent-env-guard-old", "new-tool"):
+                path = "%s/bin/%s" % (base, name)
+                with self.subTest(path=path):
+                    self.assertAllowed(self.verdict(payload(path)))
+        self.assertAllowed(self.verdict(payload(self.checkout + "/tests/agent-env-tripwire.sh")))
+
+    def test_case_variant_of_the_installed_path_is_denied(self):
+        self.assertDenied(self.verdict(payload(self.sb.home + "/BIN/Agent-Config-Guard", "Edit")))
+
+    def test_case_variant_of_the_target_is_denied_only_when_it_is_the_same_entry(self):
+        variant = self.checkout + "/bin/AGENT-ENV-GUARD"
+        same = os.path.exists(variant) and os.path.samefile(variant, self.target("agent-env-guard"))
+        if sys.platform.startswith("linux"):
+            self.assertFalse(same)
+        reason = self.verdict(payload(variant, "Edit"))
+        if same:
+            self.assertDenied(reason)
+        else:
+            self.assertAllowed(reason)
+
+    def test_separate_checkout_whose_path_folds_to_the_target_stays_writable(self):
+        bases = [self.sb.root]
+        extra = os.environ.get("AGENT_CONFIG_GUARD_CASE_SENSITIVE_DIR")
+        if extra:
+            bases.append(guard.canon(os.path.realpath(tempfile.mkdtemp(prefix="acg-cs-", dir=extra))))
+            self.addCleanup(shutil.rmtree, bases[-1], True)
+        seen = set()
+        for base in bases:
+            for installed, other in (("Repo", "repo"), ("Stra\u00dfe", "Strasse"), ("\ufb03x", "ffix")):
+                for d in (installed, other):
+                    os.makedirs("%s/%s/bin" % (base, d), exist_ok=True)
+                os.remove(self.sb.home + "/bin")
+                os.symlink("%s/%s/bin" % (base, installed), self.sb.home + "/bin")
+                for name in HOOKS:
+                    mine, theirs = ("%s/%s/bin/%s" % (base, d, name) for d in (installed, other))
+                    self.sb.touch(mine)
+                    self.sb.touch(theirs)
+                    same = os.path.samefile(mine, theirs)
+                    seen.add(same)
+                    with self.subTest(base=base, path=theirs, same=same):
+                        self.assertIn("agent-hook", self.assertDenied(self.verdict(payload(mine, "Edit"))))
+                        if same:
+                            self.assertDenied(self.verdict(payload(theirs, "Edit")))
+                        else:
+                            self.assertAllowed(self.verdict(payload(theirs, "Edit")))
+                            self.assertIsNone(run_guard(payload(theirs, "Edit"), self.sb.environ()))
+        if sys.platform.startswith("linux") or extra:
+            self.assertIn(False, seen)
+
+    def test_case_variant_create_beside_a_missing_hook_follows_the_file_system(self):
+        os.remove(self.target("agent-env-guard"))
+        variant = self.checkout + "/bin/Agent-Env-Guard"
+        bin_dir = self.checkout + "/bin"
+        folds = os.path.exists(self.checkout + "/BIN") and os.path.samefile(bin_dir, self.checkout + "/BIN")
+        reason = self.verdict(payload(variant, "Write"))
+        if folds:
+            self.assertDenied(reason)
+        else:
+            self.assertAllowed(reason)
+        self.assertDenied(self.verdict(payload(self.target("agent-env-guard"), "Write")))
+
+    def test_hook_name_with_a_trailing_newline_is_a_neighbour(self):
+        for name in HOOKS:
+            odd = self.sb.touch(self.target(name) + "\n")
+            for path in (self.installed(name) + "\n", odd):
+                with self.subTest(path=path):
+                    self.assertAllowed(self.verdict(payload(path, "Edit")))
+
+    def test_installed_path_is_denied_when_its_target_cannot_be_determined(self):
+        with mock.patch.object(guard, "hook_targets", return_value=[]):
+            for name in HOOKS:
+                with self.subTest(name=name):
+                    self.assertIn("agent-hook", self.assertDenied(self.verdict(payload(self.installed(name), "Edit"))))
+                    self.assertAllowed(self.verdict(payload(self.target(name), "Edit")))
+
+    def test_exact_resolved_path_is_protected_when_identity_observations_differ(self):
+        observed = iter(range(1, 10000))
+        target = self.target("agent-config-guard")
+        with mock.patch.object(guard, "entry_identity", side_effect=lambda path: ("present", 1, next(observed))):
+            self.assertTrue(guard.is_hook_target(target, [(target, ("present", 1, 0))]))
+            self.assertFalse(guard.is_hook_target(self.sb.wt + "/bin/agent-config-guard", [(target, ("present", 1, 0))]))
+            for name in HOOKS:
+                with self.subTest(name=name):
+                    self.assertIn("agent-hook", self.assertDenied(self.verdict(payload(self.target(name), "Edit"))))
+                    self.assertIn("agent-hook", self.assertDenied(self.verdict(payload(self.installed(name), "Edit"))))
+                    self.assertAllowed(self.verdict(payload(self.sb.wt + "/bin/" + name, "Edit")))
+
+    def test_hard_link_to_the_target_is_denied(self):
+        link = self.sb.wt + "/hard-guard"
+        os.link(self.target("agent-config-guard"), link)
+        self.assertIn("agent-hook", self.assertDenied(self.verdict(payload(link, "Edit"))))
+
+    def test_missing_hook_file_is_still_protected_for_create(self):
+        os.remove(self.target("agent-env-tripwire"))
+        for path in (self.installed("agent-env-tripwire"), self.target("agent-env-tripwire")):
+            with self.subTest(path=path):
+                reason = self.assertDenied(self.verdict(payload(path, "Write")))
+                self.assertIn("agent-config create", reason)
+
+    def test_per_file_links_need_a_line_for_the_link_and_the_target(self):
+        os.remove(self.sb.home + "/bin")
+        os.makedirs(self.sb.home + "/bin")
+        installed, target = self.installed("agent-config-guard"), self.target("agent-config-guard")
+        os.symlink(target, installed)
+        for path in (installed, target):
+            with self.subTest(path=path):
+                self.assertDenied(self.verdict(payload(path, "Edit")))
+        self.sb.brief("FM-GRANT v1 dispatch agent-config modify " + target)
+        self.assertAllowed(self.verdict(payload(target, "Edit")))
+        reason = self.assertDenied(self.verdict(payload(installed, "Edit")))
+        self.assertIn("agent-config modify " + installed, reason)
+        self.sb.brief("FM-GRANT v1 dispatch agent-config modify " + target,
+                      "FM-GRANT v1 dispatch agent-config modify " + installed)
+        self.assertAllowed(self.verdict(payload(installed, "Edit")))
+
+    def test_copied_install_protects_the_copy_and_not_the_checkout(self):
+        os.remove(self.sb.home + "/bin")
+        installed = self.sb.touch(self.installed("agent-env-guard"))
+        self.assertDenied(self.verdict(payload(installed, "Edit")))
+        self.assertAllowed(self.verdict(payload(self.target("agent-env-guard"), "Edit")))
+
+    def test_grant_for_the_resolved_file_allows_both_spellings(self):
+        name = "agent-config-guard"
+        self.sb.brief("FM-GRANT v1 dispatch agent-config modify " + self.target(name))
+        for path in (self.installed(name), self.target(name)):
+            with self.subTest(path=path):
+                self.assertAllowed(self.verdict(payload(path, "Edit")))
+        self.assertDenied(self.verdict(payload(self.target("agent-env-guard"), "Edit")))
+
+    def test_symlinked_home_protects_both_targets(self):
+        link_home = self.sb.root + "/home-link"
+        os.symlink(self.sb.home, link_home)
+        env = self.sb.environ(HOME=link_home)
+        for path in (link_home + "/bin/agent-env-guard", self.installed("agent-env-guard"), self.target("agent-env-guard")):
+            with self.subTest(path=path):
+                self.assertDenied(self.verdict(payload(path, "Edit"), env=env))
+        self.assertAllowed(self.verdict(payload(self.sb.wt + "/bin/agent-env-guard", "Edit"), env=env))
+
+    def test_hook_target_inside_a_scratch_location_is_still_denied(self):
+        self.assertDenied(self.verdict(payload(self.target("agent-env-guard"), "Edit"), tmp_prefixes=(self.sb.root + "/",)))
+        self.assertAllowed(self.verdict(payload(self.sb.wt + "/bin/agent-env-guard", "Edit"), tmp_prefixes=(self.sb.root + "/",)))
 
 
 class ScratchExceptions(GuardCase):
