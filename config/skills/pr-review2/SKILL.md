@@ -2,7 +2,7 @@
 name: pr-review2
 description: "Review AURA pull requests for merge readiness, or run pre-PR self-review, with verified findings, safe isolated checkouts, bounded re-review, and explicit incomplete status. Use for AURA PR numbers or self mode; use code-review-expert2 for general repository reviews."
 metadata:
-  version: "2.15.1"
+  version: "2.16.0"
   derived-from: "pr-review 1.10.0"
   tags: [pr-review, merge-readiness, quality-gate, github, aura]
 ---
@@ -82,20 +82,21 @@ peer and self mode: every change the PR makes to tests that exist at the merge-b
 its class and its verified justification or "no justification found". Only Check 10 rows
 and the decision pipeline turn an entry into a finding.
 
-For changed decision logic or tests exercising it, first look for a project-pinned mutation
-runner: a StrykerJS or Stryker.NET dependency, tool manifest entry or committed config in
-the reviewed tree. If none is pinned and neither project policy nor the user requires
-mutation testing, report mutation as applicable, skipped: no project-pinned runner, and do
-not read the mutation reference or install a runner. If policy or the user requires it but
-no runner is pinned, the mutation gate stays unresolved; do not skip or install. With a
-pinned runner apply the bounded [mutation-testing stage](references/mutation-testing.md)
-after normal tests pass. State applicability even when skipped. Survivors/score do not add a
-blocking branch.
+For changed decision logic, tests exercising it or an explicit requirement, apply the
+[mutation-testing stage](references/mutation-testing.md). Its pinned-runner precheck
+covers every supported language. Run only after normal tests pass. Record optional skips
+and unresolved mandatory checks. A survivor or score alone adds no blocking branch.
 
 Pure style/cleanup suggestions are omitted unless requested. Concrete skill contradictions,
 false docs, broken paths, misrouting config, and unenforceable guard instructions remain
 product concerns and must pass the same evidence and blocker rules.
 
+
+For every review classify mutation and visual applicability from changed behavior and
+affected callers. Use [visual verification](references/visual-testing.md) for visible
+effects, including terminal output and indirect UI changes. Keep skipped stages explicit.
+Follow the [review protocol](references/review-protocol.md) for recurring classes and
+the short user summary, including the design recommendation from round three.
 
 Use the applicable lenses in [focused reviews](references/focused-reviews.md) for changed
 error/fallback paths, type invariants, affected comments and test resilience. Integrate them
@@ -249,6 +250,9 @@ recommends converging: every remaining in-scope Critical/Minor still blocks open
 
 ### Issue-bound scope (peer mode, opt-in)
 
+For teammate PRs, standardize the review brief on the explicit line
+`Review scope: issue-bound` when the requester wants issue-limited blocking.
+Never insert it on the reviewer's own authority or infer it from the PR author.
 Applies only when the invocation or brief states `Review scope: issue-bound`. It is never
 the default: without that line every rule above applies unchanged. It never applies in self
 mode or to a review whose brief states full assurance. The security exemption, the
@@ -272,6 +276,11 @@ merge-base. A verified finding blocks only when it shows one of:
 3. A security or trust-boundary defect under the security exemption above, including a
    security property the linked issue or project policy names.
 4. An introduced required-gate failure (branch 6) or a missing issue reference (branch 5).
+
+The standalone branch-4 documentation annotation is also a note here unless an
+explicit criterion or required gate makes it blocking through its own branch.
+Record a merge-base comparison for each relaxed finding. A proven ordinary-use
+regression cannot use any relief. Unresolved material comparisons prevent approval.
 
 Every other verified defect is a non-blocking note with its remedy (basis out_of_scope),
 including a Critical false pass on an input the criteria do not name. Whether such a note
@@ -340,6 +349,8 @@ A review verdict is not permission to merge or a substitute for required human a
 
 ## 5. Evidence record and reviewable report
 
+Capture the independent schema 3 review context, including prior findings and the two
+stage decisions. Pass --min-schema 3 and --review-context with the trusted input file.
 Use [review record](references/review-record.md) for real peer/self reviews. Map each
 acceptance criterion to implementation and verification against its exact text. Capture the
 expected criteria from the verified contract before writing review.json. Preserve
@@ -358,7 +369,7 @@ Maintainer decision item that quotes the criterion and the policy line together 
 options: authorize the run and record its result, or move the criterion post-merge in the
 issue. That choice belongs to the maintainer, not the reviewer or the author.
 
-Lead with the verdict and number of verified findings/blockers. When no actionable finding
+In the full report lead with the verdict and number of verified findings/blockers. When no actionable finding
 remains, say so first in one plain sentence, for example "Nothing to fix: 0 new findings;
 2 prior findings verified fixed." Include:
 
@@ -374,6 +385,7 @@ remains, say so first in one plain sentence, for example "Nothing to fix: 0 new 
   passed, failed, pending/unavailable, skipped, and not applicable. Never infer a green gate.
 - Measured active review, verification and CI-wait timing under the review record;
   unknown stays unknown and overlapping phases are not added into elapsed time.
+- Visual applicability, surface, tool, steps, result, comparison evidence and limits.
 - Mutation applicability/status, production/test scope, tool/config/revision identity,
   outcome counts and incomplete scope; evidence and classification for material survivors.
 - Pre-existing test changes: its own short section before the findings, one row per
@@ -421,8 +433,8 @@ and relevant redacted output excerpts, with source revision and execution limits
 artifact paths can supplement this content, not replace it. A recipient on another machine
 must be able to understand and reproduce the findings from report.md alone. Missing required
 evidence stays explicit; do not claim all evidence is present merely because paths exist.
-The final chat response may be concise and link the full report; publication uses that full
-report and its necessary evidence, not just the chat summary.
+Default to the protocol's short chat summary with a link to the full report. Keep the
+complete evidence in the report and in any authorized publication.
 
 ## 6. Publication and cleanup
 

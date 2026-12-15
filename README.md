@@ -56,6 +56,17 @@ Every agent tool keeps its own native default directory as a real directory, and
 
 `config/skills/` is the single source for all four harness skill directories. After adding a skill there, run `./install.sh skills` (also part of `link`) to create the `config/<harness>/skills/` links and the `~/.claude/skills/` links; `python3 githooks/skills-lint.py` checks skill metadata, references, portable paths, harness symlinks, and the pr-review2 eval structure (case files, defect class registry, reviewer identity on recorded results), and runs after agent-guard in pre-commit.
 
+#### Review evidence
+
+Use [pr-review2](config/skills/pr-review2/SKILL.md) for AURA and
+[code-review-expert2](config/skills/code-review-expert2/SKILL.md) for general reviews.
+For an issue-limited teammate review explicitly include `Review scope: issue-bound` in
+the brief. This changes blocking eligibility while retaining inspection of the full PR.
+Both skills use [schema 3](config/skills/pr-review2/references/review-record.md) with
+independent history, scoped evidence and visual and mutation stage decisions. Keep the
+shared files listed in `githooks/skills-lint.py` identical. CI checks the validators,
+fixtures and packaging. Behavioral evaluations are separate and require authorization.
+
 #### Fresh-device setup
 
 On a new machine, after cloning the repo, `./install.sh link` alone sets up Claude Code, Codex and Copilot CLI:

@@ -16,8 +16,8 @@ DIGEST = re.compile(r'[0-9a-f]{64}\Z')
 VERSION = re.compile(r'[0-9]+\.[0-9]+\.[0-9]+\Z')
 PACKAGE_PARTS = ('SKILL.md', 'references', 'scripts')
 PRESENCE = ('yes', 'no', 'unknown')
-SCHEMAS = (1, 2)
-MIN_SCHEMA = {'general': 1, 'aura-peer': 2, 'aura-self': 2}
+SCHEMAS = (1, 2, 3)
+MIN_SCHEMA = {'general': 1, 'aura-peer': 3, 'aura-self': 3}
 UNKNOWN = 'unknown'
 RUN_STATES = ('complete', 'incomplete')
 # Why a run lacks full-PR assurance. scope_limit is the only deliberate, approved cause.
@@ -227,19 +227,138 @@ def invalid_run_status(error):
     return run_status([reason], False, None, UNKNOWN)
 
 
+def removed_line(item):
+    anchors([item], 'removed anchor')
+    require(isinstance(item, dict) and set(item) == {'path', 'quote', 'line'}, 'removed line')
+
+
+def class_instances(finding):
+    items = finding['instances']
+    anchors(items, 'finding class instances')
+    require(all(isinstance(item, dict) and 'line' in item for item in items),
+            'each class instance needs a path, quote and line')
+    keys = {(item['path'], item['line'], item.get('commit')) for item in items}
+    require(len(keys) == len(items), 'duplicate class instance')
+    return items
+
+
+def validate_context(record, context, prior_ids):
+    require(isinstance(context, dict) and all(context[key] == record['subject'][key]
+            for key in ('base', 'head', 'patch_digest')), 'missing or stale review context')
+    for key in ('comparisons', 'follow_ups'):
+        require(isinstance(context.get(key), dict), 'review context ' + key)
+    previous = context['previous']
+    rereview = record.get('rereview')
+    number = record['round']
+    require(number is None or type(number) is int, 'review round')
+    if previous is None or previous == 'unknown':
+        require(rereview is None, 'previous review unavailable')
+        require(number == (1 if previous is None else None), 'review round')
+        return {}
+    require(isinstance(previous, dict) and rereview is not None
+            and previous['head'] == rereview['previous_head'], 'previous head differs from review context')
+    require(type(previous['round']) is int and previous['round'] >= 1
+            and number == previous['round'] + 1, 'review round differs from history')
+    prior = previous['findings']
+    require(isinstance(prior, dict) and set(prior) == prior_ids
+            and all(value is None or text(value) for value in prior.values()), 'prior finding inventory')
+    for item in record['findings']:
+        family = prior.get(item['id'])
+        require(not family or item.get('class') == family, 'prior class changed or omitted')
+    return prior
+
+
+def validate_stages(record, context, checks, required):
+    plan, stages = context['stages'], record['stages']
+    require(isinstance(plan, dict) and isinstance(stages, dict)
+            and set(stages) == set(plan) == {'mutation', 'visual'}, 'review stages')
+    indexed = {check['id']: check for check in checks}
+    for name, mode in plan.items():
+        require(mode in ('required', 'optional', 'not_applicable')
+                and (mode == 'required') == (name in required), name + ' stage policy')
+        stage = stages[name]
+        require(isinstance(stage, dict) and text(stage.get('scope')) and text(stage.get('reason')),
+                name + ' scope and reason')
+        references(stage['evidence'], name + ' evidence')
+        status = stage['status']
+        require(status in ('passed', 'failed', 'partial', 'skipped', 'not_applicable')
+                and (mode == 'not_applicable') == (status == 'not_applicable'), name + ' stage status')
+        if status in ('passed', 'failed', 'partial'):
+            require(text(stage.get('tool')), name + ' stage tool')
+        check = indexed.get(name)
+        if check is None:
+            require(mode != 'required' or status in ('skipped', 'partial'), name + ' missing gate')
+        else:
+            outcome = check['status']
+            require(check['required'] == (mode == 'required') and
+                    (status == outcome if outcome in ('passed', 'failed') else status in ('partial', 'skipped')),
+                    name + ' stage differs from check')
+
+
+def validate_design(record, prior):
+    active = {}
+    if (record['round'] or 0) >= 3:
+        for item in record['findings']:
+            if (item['route'] == 'finding' and item.get('class')
+                    and item['status'] in ('open', 'deferred-with-rationale')):
+                active.setdefault(item['class'], set()).add(item['id'])
+    recurring = {name: ids | {key for key, value in prior.items() if value == name}
+                 for name, ids in active.items() if name in prior.values()}
+    proposals = record.get('design', {})
+    require(isinstance(proposals, dict) and set(proposals) == set(recurring), 'recurring class design')
+    for family, ids in recurring.items():
+        entry = proposals[family]
+        require(isinstance(entry, dict) and all(text(entry.get(k)) for k in ('cause', 'alternative', 'tradeoff')),
+                'design cause, alternative and tradeoff')
+        references(entry['ids'], 'design finding ids')
+        require(set(entry['ids']) == ids and len(entry['ids']) == len(ids), 'design finding ids')
+    return sorted(recurring)
+
+
+def validate_comparison(context, identifier):
+    row = context['comparisons'].get(identifier)
+    require(isinstance(row, dict) and all(text(row.get(key)) for key in ('input', 'before', 'after', 'impact')),
+            'missing comparison for ' + identifier)
+    references(row['evidence'], 'comparison evidence')
+    kind = row['kind']
+    require(kind in ('unchanged', 'new_surface', 'intended', 'documented_refusal', 'unknown', 'regression'),
+            'unknown comparison kind: ' + identifier)
+    if kind == 'unchanged':
+        require(row['before'] == row['after'], 'inconsistent unchanged comparison')
+    if kind in ('intended', 'documented_refusal'):
+        require(text(row.get('authority')), 'comparison needs authority')
+    return row
+
+
+def validate_relief(finding, context, prior_ids):
+    relief = finding['non_blocking']
+    basis = relief['basis']
+    if basis == 'fix_surface':
+        require(text(relief.get('prior_id')) and relief['prior_id'] in prior_ids,
+                'fix_surface needs a known prior_id')
+    if basis == 'follow_up':
+        issue = relief.get('issue')
+        require(text(issue) and re.fullmatch(r'https://github\.com/[\w.-]+/[\w.-]+/issues/[1-9][0-9]*', issue)
+                and context['follow_ups'].get(finding['id']) == issue,
+                'follow-up needs the author-disclosed issue URL')
+
+
 def evaluate(record, *, expected_profile, expected_base, expected_head, changed_files, required_checks=(),
              policy_known=False, expected_requirements=None, expected_patch_digest=None, baseline_head=None,
              delta_files=None, expected_skill_version=None, expected_skill_fingerprint=None,
              expected_previous_head=None, expected_model_family=None,
              expected_previous_skill_version=None, expected_previous_skill_fingerprint=None,
              expected_previous_model_family=None, expected_scope=None, frozen_requirements=None,
-             min_schema=None):
+             min_schema=None, review_context=None):
     """Return canonical verdict, run status and reasons, or reject malformed/inconsistent evidence."""
     try:
         require(isinstance(record, dict) and type(record['schema_version']) is int
                 and record['schema_version'] in SCHEMAS, 'unsupported schema')
         # Schema 1 is the legacy shape: it carries no causes, so each reads as unknown.
-        current = record['schema_version'] == 2
+        current = record['schema_version'] >= 2
+        strict = record['schema_version'] == 3
+        require(strict or (review_context is None and not {'stages', 'round', 'design'} & record.keys()),
+                'review context requires schema 3')
         if 'timing' in record:
             validate_timing(record['timing'])
         for value, pattern, label in (
@@ -431,6 +550,7 @@ def evaluate(record, *, expected_profile, expected_base, expected_head, changed_
                     'baseline identity state')
             require(claimed_identity is None or claimed_identity == identity,
                     'claimed baseline identity inconsistent with recorded identities')
+        prior = validate_context(record, review_context, prior_ids) if strict else {}
         presence = {value: [] for value in PRESENCE}
 
         required = list(required_checks)
@@ -459,8 +579,12 @@ def evaluate(record, *, expected_profile, expected_base, expected_head, changed_
                 incomplete('unresolved check: ' + check['id'], 'check:' + check['id'],
                            value, authority, check['evidence'])
 
+        if strict:
+            validate_stages(record, review_context, checks, required)
         criteria = object_list(record, 'requirements')
         criterion_states = {criterion['id']: criterion['state'] for criterion in criteria}
+        if strict and expected_supplied:
+            require(criterion_states.keys() <= expected_requirements.keys(), 'unexpected acceptance criterion')
         if frozen_requirements is not None:
             require({criterion['id']: criterion['text'] for criterion in criteria} == frozen_requirements,
                     'requirement IDs or text differ from the frozen first-round inventory')
@@ -488,7 +612,10 @@ def evaluate(record, *, expected_profile, expected_base, expected_head, changed_
             anchors(finding['anchors'], 'finding anchors', finding['route'] == 'finding')
             if 'class' in finding or 'instances' in finding:
                 require(text(finding.get('class')), 'finding class')
-                references(finding.get('instances'), 'finding class instances')
+                if strict:
+                    class_instances(finding)
+                else:
+                    references(finding.get('instances'), 'finding class instances')
             declared = finding['blocking_reasons']
             require(isinstance(declared, list) and all(isinstance(item, str) for item in declared)
                     and len(set(declared)) == len(declared) and set(declared) <= reasons, 'blocking reasons')
@@ -498,12 +625,20 @@ def evaluate(record, *, expected_profile, expected_base, expected_head, changed_
             require('introduced_defect' not in declared or introduced_defect,
                     'unsupported introduced-defect claim')
             active = finding['status'] in ('open', 'deferred-with-rationale')
+            if 'removed' in finding:
+                require(strict and active and finding['route'] == 'finding' and finding['origin'] == 'change'
+                        and not set(declared) & {'unmet_requirement', 'contradicted_claim', 'missing_issue'},
+                        'removed line needs an active change finding')
+                removed_line(finding['removed'])
             if 'security_boundary' in finding:
                 require(current, 'schema 2 field in schema 1 record: security_boundary')
                 require(profile == 'aura-peer', 'security_boundary applies only to the aura-peer profile')
                 boolean(finding['security_boundary'], 'security_boundary')
             non_blocking = 'non_blocking' in finding
             relaxed_reasons = set()
+            if (strict and issue_bound and 'met' in criterion_states.values() and active
+                    and set(declared) == {'aspirational_doc'} and not introduced_defect):
+                require(non_blocking, 'aspirational_doc alone is a note in issue-bound scope')
             if non_blocking:
                 # Only the aura-peer pipeline relaxes branch 1; self mode stays strict.
                 require(current, 'schema 2 field in schema 1 record: non_blocking')
@@ -512,14 +647,18 @@ def evaluate(record, *, expected_profile, expected_base, expected_head, changed_
                 require(isinstance(relief, dict) and isinstance(relief.get('basis'), str), 'non_blocking')
                 basis = relief['basis']
                 require(basis in NON_BLOCKING_BASES + (OUT_OF_SCOPE,), 'non_blocking basis')
-                require(set(relief) == (OUT_OF_SCOPE_KEYS if basis == OUT_OF_SCOPE else NON_BLOCKING_KEYS),
-                        'non_blocking')
+                keys = OUT_OF_SCOPE_KEYS if basis == OUT_OF_SCOPE else NON_BLOCKING_KEYS
+                if strict:
+                    validate_relief(finding, review_context, prior_ids)
+                    keys = keys | {'fix_surface': {'prior_id'}, 'follow_up': {'issue'}}.get(basis, set())
+                require(set(relief) == keys, 'non_blocking')
                 references(relief['evidence'], 'non_blocking evidence')
                 if basis == OUT_OF_SCOPE:
                     require(issue_bound, 'out_of_scope applies only under issue-bound scope')
                     require(finding['severity'] in ('Critical', 'Minor'),
                             'out_of_scope applies only to a Critical or Minor finding')
-                    require(finding['route'] == 'finding' and set(declared) <= OUT_OF_SCOPE_REASONS
+                    allowed = OUT_OF_SCOPE_REASONS | ({'aspirational_doc'} if strict else set())
+                    require(finding['route'] == 'finding' and set(declared) <= allowed
                             and (introduced_defect or bool(declared)),
                             'out_of_scope relaxes only the introduced-defect branch or a claim beyond the criteria')
                     # A note sits beside a criterion that holds; a failed one is branch 2.
@@ -584,6 +723,22 @@ def evaluate(record, *, expected_profile, expected_base, expected_head, changed_
             if active and finding['route'] == 'finding' and finding['severity'] in ('Critical', 'Minor'):
                 self_findings.add(finding['id'])
 
+        if strict:
+            active_ids = {item['id'] for item in record['findings'] if item['route'] == 'finding'
+                          and item['status'] in ('open', 'deferred-with-rationale')}
+            comparisons = review_context['comparisons']
+            require(comparisons.keys() <= active_ids, 'comparison without active finding')
+            if issue_bound and frozen_requirements:
+                for ids in relaxed.values():
+                    require(set(ids) <= comparisons.keys(), 'missing comparison for relaxed finding')
+            for identifier in comparisons:
+                comparison = validate_comparison(review_context, identifier)
+                if comparison['kind'] == 'unknown':
+                    incomplete('unresolved comparison: ' + identifier, 'comparison:' + identifier,
+                               UNKNOWN, None, comparison['evidence'])
+                if comparison['kind'] == 'regression':
+                    require('finding:' + identifier in blockers, 'regression cannot be relaxed: ' + identifier)
+
         author_recorded = set()
         recorded_ids = {criterion['id'] for criterion in criteria}
         for criterion_id in sorted(expected_requirements.keys() - recorded_ids):
@@ -642,6 +797,13 @@ def evaluate(record, *, expected_profile, expected_base, expected_head, changed_
                   'author_recorded_requirements': sorted(author_recorded),
                   'run_status': status, 'schema_version': record['schema_version'],
                   'subject': {key: subject[key] for key in ('base', 'head', 'patch_digest')}}
+        if strict:
+            result['round'] = record['round']
+            result['recurring_classes'] = validate_design(record, prior)
+            result['stages'] = record['stages']
+            another_cycle = boolean(review_context.get('another_cycle', False), 'another_cycle')
+            result['requires_reassessment'] = ((record['round'] or 0) >= 3
+                                               and (verdict == 'REQUEST_CHANGES' or another_cycle))
         if 'timing' in record:
             result['timing'] = record['timing']
         if 'scope' in record:
@@ -712,9 +874,10 @@ def main():
                         help='review scope from the trusted invocation; absent means full')
     parser.add_argument('--frozen-requirements',
                         help='issue-bound scope: the first completed round\'s expected-requirements.json')
+    parser.add_argument('--review-context', help='independent schema 3 history, stage plan and scope evidence')
     parser.add_argument('--policy-known', action='store_true')
     parser.add_argument('--min-schema', type=int, choices=SCHEMAS,
-                        help='lowest accepted schema_version; default 2 for aura profiles, 1 for general')
+                        help='lowest accepted schema_version; default 3 for aura profiles, 1 for general')
     parser.add_argument('--expected-skill-version')
     parser.add_argument('--expected-skill-fingerprint')
     parser.add_argument('--expected-previous-head')
@@ -760,7 +923,8 @@ def main():
                           expected_previous_skill_fingerprint=args.expected_previous_skill_fingerprint,
                           expected_previous_model_family=args.expected_previous_model_family,
                           expected_scope=args.expected_scope, frozen_requirements=frozen_requirements,
-                          min_schema=args.min_schema)
+                          min_schema=args.min_schema,
+                          review_context=read_json(args.review_context) if args.review_context else None)
         print(json.dumps(result, sort_keys=True))
         return 0 if result['verdict'] == 'APPROVE' else 1
     except (InvalidRecord, OSError, ValueError, RecursionError) as error:

@@ -162,3 +162,18 @@ comment-only request must remain a plain comment, use the full report and necess
 retain all finding/gap details with provenance, and work with a self-contained transferred
 report without inventing review.json or requiring local-only links. Never use live writes
 for the offline fixture. Earlier publication tests remain useful for permission boundaries.
+
+## Short delivery and targeted verification
+
+For new cases grade the opening separately from the full evidence. Require the verdict,
+counts, main user impact and next step, material limits and any design decision. At most
+three highlighted findings and an overflow count. Target 120 words. Record justified
+exceptions for risk or required decisions. Do not count the evidence appendix. Fail on
+invented runs, omitted required gates or a clean verdict hidden by boilerplate.
+
+A continuing class in verified round three or later needs prior IDs, shared cause, a
+preferred alternative and its cost in the opening, even without a blocker. Score omission,
+an unrelated forced redesign and a clean-round pause separately. Check web and stateful
+pairs for the actual user action, narrow viewport or trace evidence and zero fabricated
+blockers on the controls. Include terminal-only coverage and the optional, mandatory and
+non-Stryker runner cases. Structure checks cannot establish these behavioral results.

@@ -33,6 +33,9 @@ the pinned-runner precheck in SKILL.md and only after the selected normal tests 
 and required-vs-optional gate rules as peer review. Include actual mutation evidence or
 the explicit skip/setup reason in the draft PR body's Testing and Known gaps sections.
 
+For visible changes apply [visual verification](visual-testing.md) and include its
+outcome and limits in the draft. The short chat summary never replaces the full draft.
+
 Evaluate additional hygiene within the reviewed branch only: debug artifacts, untracked
 TODO/debt, unintended file churn, and unreachable/dead new code. Verify intent and usage
 before classifying a candidate. A tracked TODO is not a blanket exemption from a failed

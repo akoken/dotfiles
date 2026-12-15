@@ -125,6 +125,31 @@ without new evidence does not create another finding. Base defects without a cau
 to this change remain out of scope. Round limits bound automation and repetition, not
 which real defects the review can report.
 
+## Repeated defects and short user output
+
+Group by one broken invariant and shared fix point. On the second instance within or
+across rounds, sweep the reviewed diff and affected callers. Keep independently actionable
+or differently blocking findings distinct even when they share a class. Preserve the
+class names and prior IDs across revisions.
+
+From verified round three, if a class seen in any prior round is still active or returns,
+put a design recommendation in the user summary and full report, even for suggestions.
+Name the IDs, shared cause, preferred alternative and one concrete trade-off. Reuse the
+same proposal in the approach reassessment. Three instances in one pass do not establish
+three rounds. Unrelated defects and closed classes do not justify a forced redesign.
+A recommendation alone never creates a peer blocker or requires the author to adopt a
+particular solution. An open blocker or another automated fix cycle triggers the pause
+below. Never pause just for a clean third round.
+
+Default chat output: use the user's language. Lead with verdict, blocker and finding
+counts. With no actionable findings, say so in one sentence and still name any open
+gate. Show at most the three most important findings with ID, user impact, location and
+next action, plus an overflow count. Include required decisions, material evidence gaps
+and any recurring-class recommendation. Aim for 120 words or fewer, extending only to
+avoid hiding risk or a required decision. Link the complete report. Keep command logs,
+inventories, identities and routine checks there. In offline fixtures without a link,
+give the short opening followed by the requested full evidence.
+
 ## Convergence
 
 1. The first review is full. Complete planned dimensions even after finding a blocker;

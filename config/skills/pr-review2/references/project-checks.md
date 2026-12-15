@@ -202,6 +202,7 @@ AURA is a CLI that reads files, runs shell commands, and ships skills to other u
 
 #### Check 10 - Test Quality
 
+Include [visual verification](visual-testing.md) for affected views and terminal behavior.
 Check 2 only *runs* tests. This check asks whether the tests are worth running.
 
 For changed decision logic or tests exercising it, apply the pinned-runner precheck in

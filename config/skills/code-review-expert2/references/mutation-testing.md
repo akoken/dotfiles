@@ -21,7 +21,12 @@ share the same incorrect requirement and still produce a high score.
 
 ## Preflight and bounded execution
 
-1. Inspect trusted project instructions, tool manifest/lockfile, existing configuration,
+1. Check for a project-pinned compatible runner in every affected language. Verify
+   its version from a manifest, lockfile or equivalent trusted project pin. A config
+   alone does not pin an executable. Without a pinned supported runner, record an
+   optional skip with the inspected files and reason, or an unresolved required gate.
+   Do not install a runner as a side effect of review.
+   Inspect trusted project instructions, tool manifest/lockfile, existing configuration,
    runner/framework support, test scope, exclusions, and any mandatory gate. Prefer the
    existing pinned Stryker.NET for C# or StrykerJS for compatible JS/TS projects. For other
    languages use an existing compatible tool; do not force Stryker into an unsupported

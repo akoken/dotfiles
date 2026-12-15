@@ -155,6 +155,68 @@ class VerifyAnchorsTests(unittest.TestCase):
         result = self.check(finding(anchors=[{'path': 'src/repeat.py', 'quote': 'wait()'}]))
         self.assertEqual({('F1', 0): 2}, self.resolved(result))
 
+    def check_current(self, item):
+        rec = self.record(item)
+        rec['schema_version'] = 3
+        return MODULE.check(rec, expected_head=self.head, changed_files=CHANGED, repo=self.repo)
+
+    def test_current_record_and_anchor_cli_on_real_commits(self):
+        tmp = self.repo.parent
+        inventory, files, context, artifact = [tmp / name for name in ('criteria', 'files', 'context', 'review')]
+        inventory.write_text('{}')
+        files.write_text(json.dumps(CHANGED))
+        item = finding()
+        subject = {'base': self.base, 'head': self.head, 'patch_digest': None}
+        plan = {'mutation': 'optional', 'visual': 'not_applicable'}
+        context.write_text(json.dumps(dict(subject, previous=None, stages=plan, follow_ups={}, comparisons={})))
+        rec = dict(self.record(item), schema_version=3, profile='aura-peer', round=1, stopped=None,
+                   skill={'name': 'pr-review2', 'version': '2.16.0', 'fingerprint': 'e' * 64},
+                   stages={k: {'status': 'skipped' if v == 'optional' else v, 'reason': 'fixture',
+                               'scope': 'paging', 'evidence': ['fixture:plan']} for k, v in plan.items()},
+                   contract={'state': 'resolved', 'evidence': ['fixture:issue']}, verification_gaps=[],
+                   requirements=[], checks=[], claimed_verdict='REQUEST_CHANGES', claimed_run_status='complete',
+                   coverage={'mode': 'full', 'dimensions_complete': True, 'context_complete': True,
+                             'baseline_head': None, 'delta_files': [],
+                             'files': [{'path': p, 'state': 'reviewed', 'evidence': ['fixture']} for p in CHANGED]})
+        artifact.write_text(json.dumps(rec))
+        args = [str(artifact), '--expected-head', self.head, '--changed-files', str(files)]
+        result = subprocess.run([sys.executable, '-I', str(VALIDATOR), *args, '--expected-base', self.base,
+                                 '--expected-profile', 'aura-peer', '--expected-requirements', str(inventory),
+                                 '--review-context', str(context), '--policy-known'], capture_output=True, text=True)
+        self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+        self.assertEqual(['finding:F1'], json.loads(result.stdout)['blockers'])
+        for anchor, expected in [(VERIFIED, 0), (dict(VERIFIED, line=1, quote='def offset(page, size):'), 1)]:
+            item['anchors'] = [anchor]
+            artifact.write_text(json.dumps(rec))
+            result = subprocess.run([sys.executable, '-I', str(SCRIPT), *args, '--repo', str(self.repo)],
+                                    capture_output=True, text=True)
+            self.assertEqual(expected, result.returncode, result.stdout + result.stderr)
+            self.assertEqual(expected == 0, json.loads(result.stdout)['verified'])
+
+    def test_current_change_needs_changed_line_or_causal_caller(self):
+        same = {'path': 'src/paging.py', 'line': 1, 'quote': 'def offset(page, size):'}
+        self.assertFalse(self.check_current(finding(anchors=[same]))['verified'])
+        self.assertTrue(self.check_current(finding(anchors=[same, VERIFIED]))['verified'])
+        self.assertTrue(self.check_current(finding(origin='base', anchors=[same]))['verified'])
+        self.assertTrue(self.check_current(finding(anchors=[{'path': 'src/removed.py'}]))['verified'])
+        self.assertTrue(self.check_current(finding(anchors=[{'path': 'src/pkg/mod.py', 'quote': 'VALUE = 1'}]))['verified'])
+
+    def test_removed_line_supports_unchanged_context_but_needs_a_real_deletion(self):
+        same = {'path': 'src/paging.py', 'line': 1, 'quote': 'def offset(page, size):'}
+        item = dict(finding(anchors=[same]), removed=dict(same, line=2, quote='return page * size'))
+        self.assertTrue(self.check_current(item)['verified'])
+        item['removed'] = same
+        self.assertFalse(self.check_current(item)['verified'])
+
+    def test_current_verifies_every_class_instance(self):
+        item = dict(finding(), **{'class': 'paging.offset', 'instances': [VERIFIED]})
+        self.assertTrue(self.check_current(item)['verified'])
+        item['instances'].append({'path': 'missing.py', 'line': 999, 'quote': 'not present'})
+        self.assertFalse(self.check_current(item)['verified'])
+        item['instances'] = ['src/paging.py:3']
+        with self.assertRaises(MODULE.InvalidRecord):
+            self.check_current(item)
+
     def test_empty_blob_has_zero_lines(self):
         # Regression: a zero-byte file used to count as one empty line.
         tree = MODULE.CommitTree(self.repo, self.head)
