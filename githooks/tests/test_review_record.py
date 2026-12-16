@@ -853,7 +853,7 @@ class RunStatusTests(unittest.TestCase):
                                        'cause': 'quota'}]
         with self.assertRaisesRegex(MODULE.InvalidRecord, 'schema 2 field in schema 1 record'):
             self.evaluate(value, changed_files=TWO_FILES)
-        for version in (0, 5, '2', True):
+        for version in (0, 6, '2', True):
             with self.subTest(version=version):
                 with self.assertRaisesRegex(MODULE.InvalidRecord, 'unsupported schema'):
                     self.evaluate(current(schema_version=version))
@@ -2137,17 +2137,17 @@ class MinimumSchemaTests(HardeningCase):
             for profile in ('aura-peer', 'aura-self'):
                 with self.subTest(profile=profile):
                     with self.assertRaisesRegex(module.InvalidRecord,
-                                                'schema 1 is below the minimum schema 4'):
+                                                'schema 1 is below the minimum schema 5'):
                         self.evaluate(module, self.legacy(profile))
                     self.assertEqual('APPROVE', self.evaluate(module, self.legacy(profile), min_schema=1)['verdict'])
-                    with self.assertRaisesRegex(module.InvalidRecord, 'schema 2 is below the minimum schema 4'):
+                    with self.assertRaisesRegex(module.InvalidRecord, 'schema 2 is below the minimum schema 5'):
                         self.evaluate(module, current(profile=profile))
                     self.assertEqual('APPROVE', self.evaluate(module, current(profile=profile), min_schema=2)['verdict'])
         self.each_copy(check)
 
     def test_general_legacy_requires_explicit_archive_mode(self):
         def check(module):
-            with self.assertRaisesRegex(module.InvalidRecord, 'minimum schema 4'):
+            with self.assertRaisesRegex(module.InvalidRecord, 'minimum schema 5'):
                 self.evaluate(module, record())
             self.assertFalse(self.evaluate(module, record(), min_schema=1)['ready'])
             with self.assertRaisesRegex(module.InvalidRecord, 'below the minimum'):
@@ -2157,7 +2157,7 @@ class MinimumSchemaTests(HardeningCase):
 
     def test_minimum_schema_value_is_checked(self):
         def check(module):
-            for value in (0, 5, '2', True, 2.0):
+            for value in (0, 6, '2', True, 2.0):
                 with self.subTest(value=value):
                     with self.assertRaisesRegex(module.InvalidRecord, 'minimum schema'):
                         self.evaluate(module, current(), min_schema=value)
@@ -2452,7 +2452,7 @@ class ReviewEvidenceTests(EvidenceFixture):
             self.assertEqual(1, self.run_cli(0, script=script)['round'])
             self.run_cli(2, 'review context', context=False, script=script)
         self.rec = peer()
-        self.run_cli(2, 'minimum schema 4', context=False, archive=False)
+        self.run_cli(2, 'minimum schema 5', context=False, archive=False)
 
     def test_stale_check_with_current_subject(self):
         self.rec['checks'][0]['head'] = PRIOR
@@ -2676,9 +2676,11 @@ class ReviewEvidenceTests(EvidenceFixture):
 class PolicyTests(EvidenceFixture):
     def setUp(self):
         super().setUp()
-        self.rec.update(schema_version=4, reviewer=reviewer())
+        self.rec.update(schema_version=5, reviewer=reviewer())
         del self.rec['claimed_run_status']
         self.ctx.update(boundary_changed=False, test_changes=[])
+        self.approval = dict(owner='maintainer', when='2026-12-16T18:00:00Z', head=HEAD, patch_digest=None)
+        self.specialist = dict(model_family='gpt', head=HEAD, patch_digest=None)
         self.args = dict(expected_profile='aura-peer', expected_base=BASE, expected_head=HEAD,
                          changed_files=['src/paging.py'], policy_known=True, required_checks=['tests'],
                          expected_requirements=EXPECTED_REQUIREMENTS, review_context=self.ctx,
@@ -2693,9 +2695,243 @@ class PolicyTests(EvidenceFixture):
         self.rec['coverage'].update(mode='delta', **DELTA)
         self.rec['rereview']['prior_finding_ids'] = ['F0']
         self.rec['findings'] = [finding(id='F0', status='fixed-and-verified')]
-        self.ctx['previous'] = dict(base=BASE, head=PRIOR, round=1, findings={'F0': None},
-                                    blockers=['finding:F0'], last_full_round=1, comparison='valid')
+        self.ctx['previous'] = dict(head=PRIOR, round=1, findings={'F0': None}, comparison='valid')
+        self.previous = dict(valid=True, subject=dict(base=BASE, head=PRIOR, patch_digest=None),
+                             schema_version=5, round=1, blockers=['finding:F0'], last_full_round=1,
+                             verdict='REQUEST_CHANGES')
+        self.args['previous_result'] = self.previous
         self.args.update(expected_previous_head=PRIOR, expected_previous_model_family='claude', **DELTA)
+
+    def test_lost_history_needs_full_scope(self):
+        self.rec.update(round=None, scope='issue-bound', missing_history='Report lost')
+        self.ctx.update(previous='unknown', history_approval=self.approval)
+        result = self.evaluate(expected_scope='issue-bound', frozen_requirements=EXPECTED_REQUIREMENTS)
+        self.assertFalse(result['ready'])
+
+    def test_previous_result_cannot_lose_its_only_blocker(self):
+        self.delta()
+        self.previous.update(verdict='REQUEST_CHANGES', blockers=[])
+        with self.assertRaisesRegex(PEER_MODULE.InvalidRecord, 'previous result'):
+            self.evaluate()
+
+    def test_older_result_full_fallback(self):
+        self.delta()
+        self.previous.update(schema_version=3, verdict='REQUEST_CHANGES', self_disqualifying=['F0'], blockers=[])
+        del self.previous['last_full_round']
+        self.assertEqual('NEEDS_REVIEW', self.evaluate()['verdict'])
+        as_full_pass(self.rec)
+        self.assertTrue(self.evaluate(baseline_head=None, delta_files=None)['ready'])
+        self.rec['findings'][0].update(status='open', defect=False)
+        result = self.evaluate(baseline_head=None, delta_files=None)
+        self.assertEqual(['finding:F0'], result['blockers'])
+
+    def test_lost_history_approval(self):
+        self.rec.update(round=None, missing_history='Previous report lost')
+        self.ctx.update(previous='unknown', history_approval=self.approval)
+        self.assertTrue(self.evaluate()['ready'])
+        for disclosure in (' ', 'unknown'):
+            self.rec['missing_history'] = disclosure
+            self.assertIn('missing_history_disclosure', self.evaluate()['run_status']['causes'])
+
+    def test_lost_history_requires_owner(self):
+        self.rec.update(round=None, missing_history='Previous report lost', history_approval=self.approval)
+        self.ctx['previous'] = 'unknown'
+        for change in (None, dict(head=PRIOR), dict(owner=''), dict(owner='unknown'),
+                       dict(when='yesterday'), dict(patch_digest='f' * 64)):
+            with self.subTest(change=change):
+                self.ctx['history_approval'] = None if change is None else self.approval | change
+                result = self.evaluate()
+                self.assertFalse(result['ready'])
+                self.assertIn('missing_owner_approval', result['run_status']['causes'])
+
+    def test_unknown_delta_invalid_even_with_approval(self):
+        self.delta()
+        self.ctx.update(previous='unknown', history_approval=self.approval)
+        self.rec.update(round=None, missing_history='Lost')
+        with self.assertRaisesRegex(PEER_MODULE.InvalidRecord, 'previous review unavailable'):
+            self.evaluate(previous_result=None)
+
+    def test_resolution_for_current_revision(self):
+        resolution = dict(head=HEAD, patch_digest=None, evidence=['review thread resolved'])
+        for verdict in ('NEEDS_REVIEW', 'REQUEST_CHANGES'):
+            self.rec.update(claimed_verdict=verdict, disagreement_resolution=resolution)
+            for change in (None, dict(head=PRIOR), dict(patch_digest='f' * 64),
+                           dict(evidence=[]), dict(evidence=['unknown']), {}):
+                with self.subTest(verdict=verdict, change=change):
+                    self.ctx['disagreement_resolution'] = None if change is None else resolution | change
+                    result = self.evaluate()
+                    self.assertEqual('APPROVE', result['verdict'])
+                    self.assertEqual(change == {}, result['ready'])
+                    self.assertEqual('resolved' if change == {} else 'unresolved', result.get('disagreement'))
+        self.rec['findings'].append(self.change)
+        self.rec.update(claimed_verdict='APPROVE')
+        result = self.evaluate()
+        self.assertFalse(result['ready'])
+        self.assertEqual('REQUEST_CHANGES', result['verdict'])
+        self.assertIsNone(result['disagreement'])
+
+    def test_stricter_than_incomplete(self):
+        self.ctx.update(boundary_changed=True)
+        self.rec.update(claimed_verdict='REQUEST_CHANGES')
+        result = self.evaluate()
+        self.assertEqual('NEEDS_REVIEW', result['verdict'])
+        self.assertEqual('unresolved', result.get('disagreement'))
+        self.ctx['disagreement_resolution'] = dict(head=HEAD, patch_digest=None, evidence=['resolved'])
+        result = self.evaluate()
+        self.assertEqual('resolved', result['disagreement'])
+        self.assertEqual('NEEDS_REVIEW', result['verdict'])
+        self.assertFalse(result['ready'])
+
+    def test_specialist_provenance(self):
+        self.ctx['boundary_changed'] = True
+        self.rec['checks'].append(dict(self.rec['checks'][0], id='security-diff', independent=True,
+                                       patch_digest=None))
+        for change in (None, dict(head=PRIOR), dict(patch_digest='d' * 64), dict(model_family='unknown'),
+                       dict(model_family='claude'), {}):
+            with self.subTest(change=change):
+                self.ctx['specialist'] = None if change is None else self.specialist | change
+                result = self.evaluate()
+                self.assertEqual(change == {}, result['ready'])
+                self.assertEqual([] if change == {} else ['missing_specialist'], result['run_status']['causes'])
+
+    def test_superseded_blockers(self):
+        self.delta()
+        closure = dict(authority='owner', evidence=['approved retirement'])
+        for ref in ('requirement:removed', 'check:old'):
+            self.previous['blockers'] = [ref]
+            self.ctx['superseded'] = {ref: closure}
+            with self.subTest(ref=ref):
+                self.assertTrue(self.evaluate()['ready'])
+            for change in (dict(authority=''), dict(authority='unknown'), dict(evidence=[]),
+                           dict(evidence=['unknown'])):
+                self.ctx['superseded'][ref] = closure | change
+                with self.subTest(ref=ref, change=change), self.assertRaisesRegex(PEER_MODULE.InvalidRecord,
+                                                                                'superseded'):
+                    self.evaluate()
+
+    def test_supersession_cannot_waive_current_work(self):
+        self.delta()
+        for ref in ('finding:F0', 'check:tests', 'requirement:R1', 'missing-issue-reference'):
+            self.previous['blockers'] = [ref]
+            self.ctx['superseded'] = {ref: dict(authority='owner', evidence=['note'])}
+            with self.subTest(ref=ref), self.assertRaisesRegex(PEER_MODULE.InvalidRecord, 'superseded'):
+                self.evaluate()
+
+    def test_previous_result_required(self):
+        self.delta()
+        for change in (None, dict(valid=False), dict(round=2), dict(subject=dict(head=BASE, base=BASE))):
+            with self.subTest(change=change), self.assertRaisesRegex(PEER_MODULE.InvalidRecord, 'previous result'):
+                self.evaluate(previous_result=None if change is None else self.previous | change)
+
+    def test_cli_previous_result(self):
+        trusted = ['--expected-skill-version', '2.7.0', '--expected-skill-fingerprint', 'e' * 64,
+                   '--expected-model-family', 'claude']
+        self.rec['findings'] = [dict(self.change, id='F0')]
+        prior = self.run_cli(1, extra=trusted)
+        self.delta()
+        as_full_pass(self.rec)
+        self.ctx['previous']['head'] = self.rec['rereview']['previous_head'] = HEAD
+        trusted.extend(['--expected-previous-head', HEAD, '--previous-result', self.write('prior.json', prior)])
+        self.assertTrue(self.run_cli(0, extra=trusted)['ready'])
+        self.rec['findings'][0].update(status='open', defect=False)
+        self.assertEqual(['finding:F0'], self.run_cli(1, extra=trusted)['blockers'])
+        self.ctx['previous']['blockers'] = []
+        self.run_cli(2, 'previous result', extra=trusted)
+
+    def test_prior_output_binding(self):
+        self.delta()
+        self.rec['findings'][0].update(status='open', defect=False)
+        for change in (dict(blockers=[]), dict(last_full_round=None)):
+            with self.subTest(change=change), self.assertRaisesRegex(PEER_MODULE.InvalidRecord, 'previous result'):
+                self.evaluate(review_context=self.ctx | dict(previous=self.ctx['previous'] | change))
+
+    def test_archive_four_disagreement(self):
+        self.rec.update(schema_version=4, claimed_verdict='REQUEST_CHANGES')
+        result = self.evaluate(min_schema=4)
+        self.assertEqual('APPROVE', result['verdict'])
+        self.assertFalse(result['ready'])
+        with self.assertRaisesRegex(PEER_MODULE.InvalidRecord, 'minimum schema 5'):
+            self.evaluate()
+
+    def test_unknown_resolution_kind(self):
+        self.ctx['test_changes'] = [dict(id='T', justified=False, outcome='unknown', evidence=['trace'],
+                                         resolution=dict(kind='waived', evidence=['note']))]
+        with self.assertRaisesRegex(PEER_MODULE.InvalidRecord, 'test resolution'):
+            self.evaluate()
+
+    def test_delta_without_full_round(self):
+        self.delta()
+        self.previous['last_full_round'] = None
+        self.assertEqual('NEEDS_REVIEW', self.evaluate()['difference']['verdict'])
+
+    def test_missing_prior_requirement(self):
+        self.delta()
+        self.previous['blockers'] = ['requirement:removed']
+        self.assertEqual(['requirement:removed'], self.evaluate()['blockers'])
+
+    def test_quota_outside_delta(self):
+        self.delta()
+        scoped(self.rec)
+        gap = self.rec['verification_gaps'][0]
+        gap['cause'] = 'quota'
+        del gap['authority']
+        self.assertEqual('NEEDS_REVIEW', self.evaluate(changed_files=TWO_FILES)['difference']['verdict'])
+
+    def test_complete_delta_preserves_round(self):
+        self.delta()
+        self.assertEqual(1, self.evaluate()['last_full_round'])
+        self.assertTrue(self.evaluate()['ready'])
+
+    def test_other_skill(self):
+        self.rec['skill'] = identity(name='code-review-expert2')
+        with self.assertRaisesRegex(PEER_MODULE.InvalidRecord, 'trusted skill'):
+            self.evaluate()
+
+    def test_missing_trusted_previous_head(self):
+        self.delta()
+        with self.assertRaisesRegex(PEER_MODULE.InvalidRecord, 'trusted previous head'):
+            self.evaluate(expected_previous_head=None)
+
+    def test_missing_trusted_previous_family(self):
+        self.delta()
+        with self.assertRaisesRegex(PEER_MODULE.InvalidRecord, 'trusted previous model family'):
+            self.evaluate(expected_previous_model_family=None)
+
+    def test_pending_specialist(self):
+        self.ctx.update(boundary_changed=True, specialist=self.specialist)
+        self.rec['checks'].append(dict(self.rec['checks'][0], id='security-diff', independent=True,
+                                       patch_digest=None, status='pending', cause='quota'))
+        self.assertEqual(['missing_specialist'], self.evaluate()['run_status']['causes'])
+
+    def test_self_findings_carried(self):
+        self.rec.update(profile='aura-self', findings=[dict(self.change, origin='base', defect=False)])
+        self.assertEqual(['finding:F1'], self.evaluate(expected_profile='aura-self')['blockers'])
+
+    def test_regression_with_resolution(self):
+        self.rec['findings'].append(self.change)
+        self.ctx['test_changes'] = [dict(id='T', justified=False, outcome='regression', finding='F1',
+                                         evidence=['red'], resolution=dict(kind='equivalent_test', evidence=['new']))]
+        with self.assertRaisesRegex(PEER_MODULE.InvalidRecord, 'regression needs'):
+            self.evaluate()
+
+    def test_issue_bound_decisions(self):
+        self.rec['scope'] = 'issue-bound'
+        result = self.evaluate(expected_scope='issue-bound', frozen_requirements=EXPECTED_REQUIREMENTS)
+        for name in ('difference', 'full_assurance'):
+            self.assertEqual('issue-bound', result[name].get('scope'))
+
+    def test_full_round_range(self):
+        self.delta()
+        for last in (0, 2, True):
+            self.previous['last_full_round'] = last
+            with self.subTest(last=last), self.assertRaisesRegex(PEER_MODULE.InvalidRecord, 'last full round'):
+                self.evaluate()
+
+    def test_unknown_prior_blocker(self):
+        self.delta()
+        self.previous['blockers'] = ['other:F0']
+        with self.assertRaisesRegex(PEER_MODULE.InvalidRecord, 'unknown prior blocker'):
+            self.evaluate()
 
     def test_fix_needs_comparison_even_in_full_scope(self):
         self.delta()
@@ -2715,7 +2951,7 @@ class PolicyTests(EvidenceFixture):
         self.assertEqual(['finding:F1'], self.evaluate()['blockers'])
 
     def test_boundary_needs_current_independent_result(self):
-        self.ctx['boundary_changed'] = True
+        self.ctx.update(boundary_changed=True, specialist=self.specialist)
         check = dict(self.rec['checks'][0], id='security-diff', independent=True, patch_digest=None)
         for changes in (None, {'independent': False}, {'head': PRIOR}, {'patch_digest': 'a' * 64},
                         {'status': 'unavailable', 'cause': 'missing_specialist'}):
@@ -2770,7 +3006,7 @@ class PolicyTests(EvidenceFixture):
         result = self.evaluate()
         self.assertEqual('REQUEST_CHANGES', result['reviewer_verdict'])
         self.assertEqual('APPROVE', result['difference']['verdict'])
-        self.assertTrue(result['ready'])
+        self.assertFalse(result['ready'])
         for key in ('difference', 'full_assurance', 'ready'):
             self.rec[key] = 'APPROVE'
             with self.assertRaisesRegex(PEER_MODULE.InvalidRecord, 'computed'):
@@ -2781,6 +3017,8 @@ class PolicyTests(EvidenceFixture):
         self.delta()
         scoped(self.rec)
         self.args.update(changed_files=TWO_FILES)
+        self.assertFalse(self.evaluate()['ready'])
+        self.rec['claimed_verdict'] = 'APPROVE'
         result = self.evaluate()
         self.assertEqual('APPROVE', result['verdict'])
         self.assertTrue(result['ready'])
@@ -2795,22 +3033,25 @@ class PolicyTests(EvidenceFixture):
 
     def test_delta_comparison_and_prior_blocker_closure(self):
         self.delta()
-        for changes in ({'comparison': 'invalid'}, {'comparison': 'unknown'}, {'base': PRIOR}):
+        for changes in ({'comparison': 'invalid'}, {'comparison': 'unknown'}):
             with self.subTest(changes=changes):
                 history = self.ctx['previous'] | changes
                 result = self.evaluate(review_context=self.ctx | {'previous': history})
                 self.assertEqual('NEEDS_REVIEW', result['verdict'])
+        self.previous['subject']['base'] = PRIOR
+        self.assertEqual('NEEDS_REVIEW', self.evaluate()['verdict'])
+        self.previous['subject']['base'] = BASE
         self.rec['findings'][0].update(status='open', defect=False)
         self.assertEqual('REQUEST_CHANGES', self.evaluate()['verdict'])
         self.rec['findings'][0].update(status='rejected-with-evidence')
         self.assertTrue(self.evaluate()['ready'])
-        self.ctx['previous']['blockers'] = ['check:lost']
+        self.previous['blockers'] = ['check:lost']
         self.assertFalse(self.evaluate()['ready'])
-        self.ctx['previous']['blockers'] = ['check:tests', 'requirement:R1']
+        self.previous['blockers'] = ['check:tests', 'requirement:R1']
         self.assertTrue(self.evaluate()['ready'])
 
     def test_security_failure_still_blocks_without_independent_confirmation(self):
-        self.ctx['boundary_changed'] = True
+        self.ctx.update(boundary_changed=True, specialist=self.specialist)
         self.rec['checks'].append(dict(self.rec['checks'][0], id='security-diff', status='failed',
                                        attribution='introduced', independent=False, patch_digest=None))
         result = self.evaluate()
@@ -2822,6 +3063,7 @@ class PolicyTests(EvidenceFixture):
     def test_narrow_approval_cannot_relax_an_open_blocker(self):
         self.delta()
         scoped(self.rec)
+        self.rec['claimed_verdict'] = 'APPROVE'
         self.args.update(changed_files=TWO_FILES)
         self.rec['findings'][0].update(status='open', non_blocking=relief(), security_boundary=False)
         result = self.evaluate()
@@ -2843,11 +3085,16 @@ class PolicyTests(EvidenceFixture):
         self.assertFalse(self.run_cli(2, 'dirty-input digest', script=SCRIPT, extra=trusted)['ready'])
         trusted.extend(['--expected-patch-digest', digest])
         self.assertTrue(self.run_cli(0, script=SCRIPT, extra=trusted)['ready'])
+        self.rec['claimed_verdict'] = 'REQUEST_CHANGES'
+        self.assertFalse(self.run_cli(1, script=SCRIPT, extra=trusted)['ready'])
+        self.ctx['disagreement_resolution'] = dict(head=HEAD, patch_digest=digest, evidence=['thread'])
+        self.assertTrue(self.run_cli(0, script=SCRIPT, extra=trusted)['ready'])
         self.ctx['boundary_changed'] = True
         self.assertFalse(self.run_cli(1, script=SCRIPT, extra=trusted)['ready'])
 
     def test_first_pass_and_unknown_history(self):
         self.assertEqual(1, self.evaluate()['last_full_round'])
+        self.assertTrue(self.evaluate()['ready'])
         self.ctx['previous'] = 'unknown'
         self.rec['round'] = None
         self.assertFalse(self.evaluate()['ready'])

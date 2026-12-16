@@ -2,6 +2,7 @@
 """Validate review evidence accounting; never execute commands or authenticate evidence."""
 
 import argparse
+from datetime import datetime
 import hashlib
 import json
 import math
@@ -16,7 +17,8 @@ DIGEST = re.compile(r'[0-9a-f]{64}\Z')
 VERSION = re.compile(r'[0-9]+\.[0-9]+\.[0-9]+\Z')
 PACKAGE_PARTS = ('SKILL.md', 'references', 'scripts')
 PRESENCE = ('yes', 'no', 'unknown')
-SCHEMAS = (1, 2, 3, 4)
+SCHEMAS = (1, 2, 3, 4, 5)
+VERDICTS = ('APPROVE', 'NEEDS_REVIEW', 'REQUEST_CHANGES')
 UNKNOWN = 'unknown'
 RUN_STATES = ('complete', 'incomplete')
 # Why a run lacks full-PR assurance. scope_limit is the only deliberate, approved cause.
@@ -361,13 +363,75 @@ def check_test_changes(context, blockers, incomplete):
                        'other', None, row['evidence'])
 
 
-def check_history(record, previous, blockers, passed_checks, criteria, incomplete):
+def matches_revision(item, subject):
+    return (isinstance(item, dict) and item.get('head') == subject['head']
+            and 'patch_digest' in item and item['patch_digest'] == subject['patch_digest'])
+
+
+def known_text(value):
+    return text(value) and value.strip().lower() != UNKNOWN
+
+
+def has_evidence(item):
+    evidence = item.get('evidence')
+    return isinstance(evidence, list) and bool(evidence) and all(known_text(ref) for ref in evidence)
+
+
+def owner_approved(item, subject):
+    if not (matches_revision(item, subject) and known_text(item.get('owner')) and text(item.get('when'))):
+        return False
+    try:
+        return datetime.fromisoformat(item['when'].replace('Z', '+00:00')).tzinfo is not None
+    except ValueError:
+        return False
+
+
+def bind_previous(previous, result):
+    require(isinstance(result, dict) and result.get('valid') is True
+            and result['subject']['head'] == previous['head']
+            and type(result['round']) is int and result['round'] == previous['round']
+            and result['schema_version'] in (3, 4, 5), 'missing or stale previous result')
+    blockers = result['blockers']
+    references(blockers, 'previous blockers', required=False)
+    if result['schema_version'] == 3:
+        blockers = sorted(set(blockers) | {'finding:' + key for key in result['self_disqualifying']})
+        last = None
+    else:
+        last = result['last_full_round']
+    require(result['verdict'] in VERDICTS and (result['verdict'] == 'REQUEST_CHANGES') == bool(blockers),
+            'previous result verdict differs from blockers')
+    fields = dict(blockers=blockers, last_full_round=last, base=result['subject']['base'])
+    require(all(key not in previous or previous[key] == value for key, value in fields.items()),
+            'history differs from previous result')
+    return previous | fields
+
+
+def check_history(record, context, previous_result, blockers, passed_checks, criteria, incomplete,
+                  checks, requirements):
     """Carry tool blockers across reclassification until their own evidence closes them."""
+    previous = context['previous']
+    current = record['schema_version'] == 5
+    superseded = context.get('superseded', {}) if current else {}
+    require(isinstance(superseded, dict), 'superseded blockers')
+    if current and not isinstance(previous, dict):
+        require(previous_result is None and not superseded, 'unexpected previous result or superseded blocker')
     if previous is None:
+        return None
+    if previous == UNKNOWN and current:
+        if not known_text(record.get('missing_history')):
+            incomplete('missing history disclosure', 'history', 'missing_history_disclosure', None,
+                       ['disclose the missing review history'])
+        if not owner_approved(context.get('history_approval'), record['subject']):
+            incomplete('missing owner approval for this revision', 'history', 'missing_owner_approval', None,
+                       ['record owner, timestamp, head and patch digest'])
+        if record.get('scope', 'full') != 'full':
+            incomplete('full scope required after lost history', 'history', UNKNOWN, None, ['limited scope'])
         return None
     if previous == UNKNOWN:
         incomplete('unknown review history', 'history', UNKNOWN, None, ['prior review unavailable'])
         return None
+    if current:
+        previous = bind_previous(previous, previous_result)
     last = previous['last_full_round']
     require(last is None or type(last) is int and 1 <= last <= previous['round'], 'last full round')
     if record['coverage']['mode'] == 'delta':
@@ -378,8 +442,16 @@ def check_history(record, previous, blockers, passed_checks, criteria, incomplet
                        ['full baseline, unchanged base and valid comparison required'])
     findings = {item['id']: item['status'] for item in record['findings']}
     references(previous['blockers'], 'previous blockers', required=False)
+    require(superseded.keys() <= set(previous['blockers']), 'superseded unknown blocker')
     for ref in previous['blockers']:
         kind, _, key = ref.partition(':')
+        if ref in superseded:
+            entry = superseded[ref]
+            require(text(key) and ((kind == 'check' and key not in checks)
+                    or (kind == 'requirement' and key not in requirements))
+                    and isinstance(entry, dict) and known_text(entry.get('authority')) and has_evidence(entry),
+                    'invalid superseded blocker')
+            continue
         if kind == 'finding':
             require(key in previous['findings'], 'prior blocker outside finding inventory')
             closed = findings[key] in ('fixed-and-verified', 'rejected-with-evidence')
@@ -395,7 +467,7 @@ def check_history(record, previous, blockers, passed_checks, criteria, incomplet
     return last
 
 
-def decisions(record, result, last, delta):
+def decisions(record, result, last, delta, context):
     """Only excluded files outside a verified delta can be absent from difference coverage."""
     coverage = record['coverage']
     is_delta = coverage['mode'] == 'delta'
@@ -417,8 +489,15 @@ def decisions(record, result, last, delta):
             difference = 'APPROVE'
     result['difference'] = dict(common, base=coverage['baseline_head'] if is_delta else subject['base'],
                                 files=sorted(delta if is_delta else files), verdict=difference)
-    result.update(last_full_round=last, reviewer_verdict=record['claimed_verdict'],
-                  verdict=difference, ready=difference == 'APPROVE')
+    reviewer = record['claimed_verdict']
+    result.update(last_full_round=last, reviewer_verdict=reviewer, verdict=difference)
+    if record['schema_version'] == 5:
+        disagreement = None
+        if VERDICTS.index(reviewer) > VERDICTS.index(difference):
+            resolution = context.get('disagreement_resolution')
+            resolved = matches_revision(resolution, subject) and has_evidence(resolution)
+            disagreement = 'resolved' if resolved else 'unresolved'
+        result.update(disagreement=disagreement, ready=difference == 'APPROVE' and disagreement != 'unresolved')
 
 
 def evaluate(record, *, expected_profile, expected_base, expected_head, changed_files, required_checks=(),
@@ -427,7 +506,7 @@ def evaluate(record, *, expected_profile, expected_base, expected_head, changed_
              expected_previous_head=None, expected_model_family=None,
              expected_previous_skill_version=None, expected_previous_skill_fingerprint=None,
              expected_previous_model_family=None, expected_scope=None, frozen_requirements=None,
-             min_schema=None, review_context=None):
+             min_schema=None, review_context=None, previous_result=None):
     """Return canonical verdict, run status and reasons, or reject malformed/inconsistent evidence."""
     try:
         require(isinstance(record, dict) and type(record['schema_version']) is int
@@ -435,7 +514,8 @@ def evaluate(record, *, expected_profile, expected_base, expected_head, changed_
         # Schema 1 is the legacy shape: it carries no causes, so each reads as unknown.
         current = record['schema_version'] >= 2
         strict = record['schema_version'] >= 3
-        bound = record['schema_version'] == 4
+        bound = record['schema_version'] >= 4
+        require(previous_result is None or record['schema_version'] == 5, 'previous result requires schema 5')
         require(strict or (review_context is None and not {'stages', 'round', 'design'} & record.keys()),
                 'review context requires schema 3')
         if 'timing' in record:
@@ -665,10 +745,15 @@ def evaluate(record, *, expected_profile, expected_base, expected_head, changed_
             references(check['evidence'], 'check evidence')
             introduced = check['status'] == 'failed' and check['attribution'] == 'introduced'
             if specialist and check['id'] == 'security-diff':
-                matches = (check.get('head') == expected_head and 'patch_digest' in check
-                           and check['patch_digest'] == expected_patch_digest)
-                if (not matches or check.get('independent') is not True
-                        or check['status'] not in ('passed', 'failed')):
+                matches = matches_revision(check, subject)
+                independent = check.get('independent') is True
+                if record['schema_version'] == 5:
+                    source = review_context.get('specialist')
+                    family = source.get('model_family') if isinstance(source, dict) else None
+                    independent = (independent and matches_revision(source, subject) and text(family)
+                                   and MODEL_FAMILY.fullmatch(family) and family not in PLACEHOLDER_FAMILIES
+                                   and family != expected_model_family)
+                if not matches or not independent or check['status'] not in ('passed', 'failed'):
                     incomplete('independent specialist result unavailable', 'check:security-diff',
                                'missing_specialist', None, check['evidence'])
                     if not (matches and introduced):
@@ -875,8 +960,9 @@ def evaluate(record, *, expected_profile, expected_base, expected_head, changed_
             if profile == 'aura-self':
                 blockers.update('finding:' + key for key in self_findings)
             check_test_changes(review_context, blockers, incomplete)
-            last = check_history(record, review_context['previous'], blockers, passed_checks,
-                                 criterion_states, incomplete)
+            last = check_history(record, review_context, previous_result, blockers, passed_checks,
+                                 criterion_states, incomplete, required | check_ids,
+                                 expected_requirements.keys() | recorded_ids)
             for basis, ids in relaxed.items():
                 relaxed[basis] = [key for key in ids if 'finding:' + key not in blockers]
 
@@ -904,7 +990,7 @@ def evaluate(record, *, expected_profile, expected_base, expected_head, changed_
         verdict = ('REQUEST_CHANGES' if blockers or (profile == 'aura-self' and self_findings)
                    else 'NEEDS_REVIEW' if gaps else 'APPROVE')
         if bound:
-            require(record['claimed_verdict'] in ('APPROVE', 'REQUEST_CHANGES', 'NEEDS_REVIEW'),
+            require(record['claimed_verdict'] in VERDICTS,
                     'reviewer verdict')
         else:
             require(record['claimed_verdict'] == verdict, 'claimed verdict inconsistent with evidence')
@@ -954,7 +1040,7 @@ def evaluate(record, *, expected_profile, expected_base, expected_head, changed_
                 key: sorted(value) for key, value in presence.items()}
         result['ready'] = False
         if bound:
-            decisions(record, result, last, delta)
+            decisions(record, result, last, delta, review_context)
         return result
     except (KeyError, TypeError, AttributeError) as error:
         raise InvalidRecord('missing or malformed record field') from error
@@ -998,10 +1084,11 @@ def main():
                         help='review scope from the trusted invocation; absent means full')
     parser.add_argument('--frozen-requirements',
                         help='issue-bound scope: the first completed round\'s expected-requirements.json')
-    parser.add_argument('--review-context', help='independent schema 3 or 4 history, stage plan and scope evidence')
+    parser.add_argument('--review-context', help='independent history, stage plan and scope evidence')
+    parser.add_argument('--previous-result', help='pinned validator JSON output of the previous round')
     parser.add_argument('--policy-known', action='store_true')
     parser.add_argument('--min-schema', type=int, choices=SCHEMAS,
-                        help='lowest accepted schema_version; default 4, lower only for archived records')
+                        help='lowest accepted schema_version; default 5, lower only for archived records')
     parser.add_argument('--expected-skill-version')
     parser.add_argument('--expected-skill-fingerprint')
     parser.add_argument('--expected-previous-head')
@@ -1048,8 +1135,11 @@ def main():
                           expected_previous_model_family=args.expected_previous_model_family,
                           expected_scope=args.expected_scope, frozen_requirements=frozen_requirements,
                           min_schema=args.min_schema,
+                          previous_result=read_json(args.previous_result) if args.previous_result else None,
                           review_context=read_json(args.review_context) if args.review_context else None)
         print(json.dumps(result, sort_keys=True))
+        if result['schema_version'] == 5:
+            return 0 if result['ready'] else 1
         return 0 if result['verdict'] == 'APPROVE' else 1
     except (InvalidRecord, OSError, ValueError, RecursionError) as error:
         message = str(error) if isinstance(error, InvalidRecord) else 'unreadable JSON input'

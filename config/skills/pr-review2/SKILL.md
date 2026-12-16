@@ -2,7 +2,7 @@
 name: pr-review2
 description: "Review AURA pull requests for merge readiness, or run pre-PR self-review, with verified findings, safe isolated checkouts, bounded re-review, and explicit incomplete status. Use for AURA PR numbers or self mode; use code-review-expert2 for general repository reviews."
 metadata:
-  version: "2.17.0"
+  version: "2.18.0"
   derived-from: "pr-review 1.10.0"
   tags: [pr-review, merge-readiness, quality-gate, github, aura]
 ---
@@ -353,12 +353,13 @@ A review verdict is not permission to merge or a substitute for required human a
 
 ## 5. Evidence record and reviewable report
 
-Every approval, including local work, needs a bound schema 4 record. Pass --min-schema 4,
+Every approval, including local work, needs a bound schema 5 record. Pass --min-schema 5,
 --review-context and the trusted skill version, fingerprint and reviewer model family.
 Report the computed full_assurance and difference verdicts with their bases, revisions,
-versions and scopes, last_full_round and the separate reviewer_verdict. Use difference
-for readiness and delivery. The table above applies to each reviewed scope. A qualified
-delta can pass with authorized omissions outside it while full assurance stays incomplete.
+versions and scopes, last_full_round, reviewer_verdict and disagreement. Require ready
+true for delivery. Pass --previous-result on re-review. The table above applies to each
+reviewed scope. A qualified delta can pass with authorized omissions outside it while
+full assurance stays incomplete.
 An invalid comparison or open blocker prevents approval in either scope.
 Use [review record](references/review-record.md) for real peer/self reviews. Map each
 acceptance criterion to implementation and verification against its exact text. Capture the

@@ -142,8 +142,8 @@ particular solution. An open blocker or another automated fix cycle triggers the
 below. Never pause just for a clean third round.
 
 For real reviews retain the bound record even for local approval. Show both computed
-verdicts and the latest full round in the report and any merge question. Read readiness
-and delivery from difference. Recheck every prior tool blocker, including gates and
+verdicts and the latest full round in the report and any merge question. Report any disagreement
+and require ready true for delivery. Recheck every prior tool blocker, including gates and
 criteria. An open blocker takes priority over an incomplete comparison or missing check.
 A full pass compares against the trusted base. A delta compares against the pinned
 previous head and needs the verified history below.
