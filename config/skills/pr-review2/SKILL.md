@@ -2,7 +2,7 @@
 name: pr-review2
 description: "Review AURA pull requests for merge readiness, or run pre-PR self-review, with verified findings, safe isolated checkouts, bounded re-review, and explicit incomplete status. Use for AURA PR numbers or self mode; use code-review-expert2 for general repository reviews."
 metadata:
-  version: "2.16.1"
+  version: "2.17.0"
   derived-from: "pr-review 1.10.0"
   tags: [pr-review, merge-readiness, quality-gate, github, aura]
 ---
@@ -79,8 +79,8 @@ non-applicable dimension. Run only inspected, targeted commands appropriate to t
 
 The tests dimension always includes the pre-existing test change inventory in Check 10, in
 peer and self mode: every change the PR makes to tests that exist at the merge-base, with
-its class and its verified justification or "no justification found". Only Check 10 rows
-and the decision pipeline turn an entry into a finding.
+its class and its verified justification or "no justification found". Apply Check 10 to findings and
+gaps independently. An unjustified weakening or inconclusive check leaves the tests dimension incomplete until resolved.
 
 For changed decision logic, tests exercising it or an explicit requirement, apply the
 [mutation-testing stage](references/mutation-testing.md). Its pinned-runner precheck
@@ -103,9 +103,9 @@ error/fallback paths, type invariants, affected comments and test resilience. In
 into the normal pass; do not launch an agent or a full-file reread for every lens.
 
 Always perform the baseline security pass in [security routing](references/security-routing.md).
-For a changed trust boundary, use its focused specialist handoff and explicit completion
-state. An independent required security check remains unresolved until current evidence is
-available; a normal code review or green mutation score cannot stand in for it.
+A change in actual boundary behavior requires independent specialist evidence for this
+revision. An unrelated edit in the same file does not. Neither a normal review nor a
+green mutation score can replace a required security check.
 
 ## 3. Decision pipeline
 
@@ -211,7 +211,11 @@ already makes it Not ready to merge.
    A bypass of a boundary is a security or trust-boundary defect under the exemption above.
 3. Fix-surface churn. From round two, a new non-Critical finding located in text or code the
    author added only to address an earlier finding is non-blocking (basis fix_surface)
-   unless it reopens that earlier finding's own failure. Name the earlier finding ID.
+   unless it reopens the earlier failure or regresses previously working supported behavior
+   in ordinary use with a demonstrated user effect. That regression blocks even if Minor.
+   Name the earlier ID and compare against the merge-base in every scope. The previous
+   head dates the change. Issue-bound eligibility still follows the frozen criteria and
+   merge-base below.
 4. Pre-existing behavior. A risk whose root is unchanged behavior in untouched code that
    the change builds on is a disclosed residual, not a blocker: record it with origin base
    and ask the author to open a follow-up issue. When the change makes the risk materially
@@ -311,7 +315,7 @@ refuses an issue-bound record without it and rejects one whose criteria drifted 
 
 | Severity | Meaning |
 |---|---|
-| Critical | Reachable serious correctness/security/data-loss defect, serious breaking contract, or serious required-gate regression |
+| Critical | A reachable failure with severe consequences such as data loss, crossing an authorization boundary or making a supported core workflow unusable. A failed command alone does not establish this impact. |
 | Minor | Lower-impact defect, concrete test weakness, stale reference, incomplete migration, or unmet governance requirement |
 | Style | Optional preference/cosmetic cleanup, only when requested |
 
@@ -349,8 +353,13 @@ A review verdict is not permission to merge or a substitute for required human a
 
 ## 5. Evidence record and reviewable report
 
-Capture the independent schema 3 review context, including prior findings and the two
-stage decisions. Pass --min-schema 3 and --review-context with the trusted input file.
+Every approval, including local work, needs a bound schema 4 record. Pass --min-schema 4,
+--review-context and the trusted skill version, fingerprint and reviewer model family.
+Report the computed full_assurance and difference verdicts with their bases, revisions,
+versions and scopes, last_full_round and the separate reviewer_verdict. Use difference
+for readiness and delivery. The table above applies to each reviewed scope. A qualified
+delta can pass with authorized omissions outside it while full assurance stays incomplete.
+An invalid comparison or open blocker prevents approval in either scope.
 Use [review record](references/review-record.md) for real peer/self reviews. Map each
 acceptance criterion to implementation and verification against its exact text. Capture the
 expected criteria from the verified contract before writing review.json. Preserve
@@ -426,7 +435,7 @@ remains, say so first in one plain sentence, for example "Nothing to fix: 0 new 
 
 A clean review names the changed implementation and test/other behavior inspected. An
 inspection row is not a finding and does not increase counts. For incomplete reviews state
-what evidence remains and how to finish. Do not grant a positive verdict to partial work.
+what evidence remains and how to finish. Keep the full verdict incomplete for partial coverage.
 
 Keep the full report portable: include each finding's causal evidence, reproducible steps
 and relevant redacted output excerpts, with source revision and execution limits. Local

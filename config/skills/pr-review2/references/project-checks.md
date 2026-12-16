@@ -146,7 +146,8 @@ For every finding, use its blocker result from the decision pipeline in SKILL.md
 - Useful context with no admissibility anchor → route to **Out-of-scope observations**, not the
   findings table.
 
-Severity remains independent: neither Critical nor Minor automatically means `Blocker? Yes`.
+For all check tables use the [severity definition in SKILL.md](../SKILL.md#4-verdict-and-completeness).
+Classify the demonstrated outcome and decide blocking separately.
 
 ---
 
@@ -161,13 +162,13 @@ Trace the handling boundary; a broad catch or absent local log alone is not a de
 
 | What to check | Signal |
 |---|---|
-| Logic errors: wrong operator (`<` vs `<=`), inverted condition, off-by-one, wrong branch | Defect on a reachable path → Critical; on a rare path → Minor |
-| Null / undefined / empty handling: empty array, missing key, `undefined` arg, empty string | Unhandled case that throws or corrupts → Critical |
-| Error handling: thrown errors swallowed, `catch {}` with no handling, rejected promises unawaited, error path returns success | Silent failure → Critical; missing context in error → Minor |
-| Async correctness: missing `await`, unhandled rejection, `Promise.all` vs sequential where order matters, race between read and write | Missing await on a path the result depends on → Critical |
-| Boundary / edge cases: 0, negative, max, duplicate, concurrent invocation | Unhandled boundary with real impact → Critical/Minor by reachability |
+| Logic errors: wrong operator (`<` vs `<=`), inverted condition, off-by-one, wrong branch | Show the wrong branch and its effect on a caller |
+| Null / undefined / empty handling: empty array, missing key, `undefined` arg, empty string | Trace the failure and any corrupted state |
+| Error handling: thrown errors swallowed, `catch {}` with no handling, rejected promises unawaited, error path returns success | Show the downstream effect of a silent failure or misleading message |
+| Async correctness: missing `await`, unhandled rejection, `Promise.all` vs sequential where order matters, race between read and write | Identify which result depends on completion |
+| Boundary / edge cases: 0, negative, max, duplicate, concurrent invocation | Show impact on a supported input |
 | Resource handling: file handle / process / stream not closed, leak on error path | Leak in long-running path → Minor |
-| State mutation: shared object mutated unexpectedly, cache not invalidated, stale closure capture | Wrong result on second call → Critical/Minor |
+| State mutation: shared object mutated unexpectedly, cache not invalidated, stale closure capture | Trace the wrong result on the next call |
 
 > Method: don't skim. For each changed function pick the 1–2 inputs most likely to break it and trace them through. If you can't point to the line that fails, it's not a finding (Evidence first).
 >
@@ -189,11 +190,11 @@ AURA is a CLI that reads files, runs shell commands, and ships skills to other u
 
 | What to check | Signal |
 |---|---|
-| Command injection: user/PR/issue input interpolated into a shell string (`exec`, backticks, `sh -c`) instead of arg array | Reachable injection → Critical |
-| Path traversal: user-controlled path joined without normalization/containment, `../` escapes intended dir | Reachable traversal → Critical |
-| Secret exposure: API key / token / credential hardcoded, logged, or written to a committed file | Any → Critical |
-| Unsafe input parsing: `eval`, dynamic `require`/`import` of a user-controlled path, unsanitized regex from input (ReDoS) | Reachable → Critical |
-| Unvalidated external data: PR body, issue text, fetched JSON used without validation before a sink | Depends on sink → Critical/Minor |
+| Command injection: user/PR/issue input interpolated into a shell string (`exec`, backticks, `sh -c`) instead of arg array | Show the effect of reachable input |
+| Path traversal: user-controlled path joined without normalization/containment, `../` escapes intended dir | Establish which access boundary changed |
+| Secret exposure: API key / token / credential hardcoded, logged, or written to a committed file | Establish the exposure and consequence |
+| Unsafe input parsing: `eval`, dynamic `require`/`import` of a user-controlled path, unsanitized regex from input (ReDoS) | Trace a reachable consequence |
+| Unvalidated external data: PR body, issue text, fetched JSON used without validation before a sink | Evaluate the effect at the sink |
 | Over-broad permissions: new file written world-writable, token scope wider than needed | Minor |
 
 > If the PR touches no input→sink path, state that explicitly ("no new untrusted-input path") rather than silently skipping.
@@ -214,12 +215,12 @@ blocker. A high score does not establish that a test validates the right require
 
 | What to check | Signal |
 |---|---|
-| New behavior has tests at all | Risky new logic without meaningful verification → Critical/Minor by demonstrated impact; trivial/declarative edits may need no new tests |
+| New behavior has tests at all | Rate missing verification by demonstrated impact. Trivial edits may need no new tests |
 | Tests cover the new branches, not just the happy path - error case, empty case, boundary | Happy-path-only on risky logic → Minor; uncovered case outside the issue DoD and unreachable from current callers → Style (see Check 8 severity calibration) |
 | Assertions are meaningful - not `expect(true).toBe(true)`, not asserting the mock, not tautological | Tautological/vacuous test → Minor |
 | Tests would actually fail if the code broke (no over-mocking the unit under test) | Test mocks away the thing it claims to test → Minor |
 | No flakiness introduced: real timers/sleeps, order-dependence, network reliance | New flaky test → Minor |
-| Deleted/changed behavior - corresponding tests updated, not just deleted to go green | Test deleted, skipped or weakened to silence a failure → Critical; other unjustified weakening of a pre-existing test → Minor (concrete test weakness) |
+| Deleted/changed behavior - corresponding tests updated, not just deleted to go green | Trace any hidden failure. Apply the inventory gap rule below |
 
 **Pre-existing test change inventory (required, peer and self).** Tests the PR author or
 agent rewrote alongside the code no longer count as independent evidence for that code;
@@ -269,6 +270,13 @@ tests that predate the change do. Build an inventory of every change the PR make
    or it is the failure the change silenced. Record the commands, any setup adaptation and
    the outcome; an infeasible or inconclusive run is stated, not assumed.
 
+Record each weakening, deletion, skip and changed expectation in context.test_changes.
+No verified justification **or** no conclusive result (including unknown protected
+behavior or setup failure before the assertion) leaves a material tests gap. Verified
+equivalent coverage of the same behavior or a changed acceptance criterion can close it.
+If the old assertion actually runs and demonstrates an unintended regression, link the
+blocking finding. Keep other gaps visible even with REQUEST_CHANGES.
+
 Severity and blocker status come from the rows above and the decision pipeline in SKILL.md,
 never from the inventory itself. An unjustified weakening, deletion, skip or re-expectation
 of a pre-existing test is a candidate for those rows: admit and anchor it like any finding
@@ -293,12 +301,12 @@ AURA is a skill-distribution CLI: the skill body IS the product. A skill is a pr
 | **Actionable, not vague** - instructions give the agent a concrete decision rule, not "use judgment". Triggers/detection use literal signals (file globs, exact section names, sentinels), not "if it seems X" | Vague directive the agent can't operationalize → Minor; concrete-but-could-be-tighter → Style |
 | **Redundancy / token cost** - same rule, example, or rationale repeated across sections or across sibling skills. Skill text loads into context every invocation; cost is paid even by runs the gate exempts | Same concept stated 3+ ways, or example duplicated in N skills → Style (Minor if it bloats a hot-path skill enough to crowd context) |
 | **Single source of truth** - a procedure/rule defined once and referenced elsewhere, not copy-pasted into two places that will drift | Same procedure written verbatim in 2+ spots in one skill → Minor (maintenance drift risk); cross-skill duplication → Style |
-| **Internal consistency** - no instruction contradicts another in the same or a sibling skill; terminology and section names are aligned across the mirrored skills | Conflicting directives the agent must choose between → Critical; terminology mismatch → Style |
+| **Internal consistency** - no instruction contradicts another in the same or a sibling skill; terminology and section names are aligned across the mirrored skills | Assess conflicting directives by their workflow impact. Terminology mismatch alone is Style |
 | **Effectiveness evidence** - for a skill that asserts a behavioral outcome ("the agent will produce X with 0 drift"), is there any validation beyond "the text exists"? Standing string-match tests prove presence, not efficacy | Behavioral claim with only a presence test → Style or out-of-scope observation (note the gap; not a blocker if PR discloses it) |
 | **Right altitude** - the skill tells the agent WHAT to enforce and HOW to decide, without over-specifying brittle steps that will rot, and without hand-waving the hard decision | Brittle over-specification or hand-waved core decision → Minor |
 | **Trigger/scope hygiene** (frontmatter `description`) - does the description make the skill fire at the right time and not over-trigger? | Over-broad/under-specific trigger → Minor |
 
-> Method: read the changed skill body as the agent will read it at workflow time, cold. Ask: could I act on this unambiguously? What here is repeated, and what would I cut? Does any line fight another line? Most findings here are Style or out-of-scope observations - escalate to Minor only when the quality defect would actually change agent behavior (a contradiction, a drift-prone duplicate, an unactionable gate), and to Critical only for a genuine contradiction that breaks the workflow.
+> Method: read the changed skill body as the agent will read it at workflow time, cold. Ask: could I act on this unambiguously? What here is repeated, and what would I cut? Does any line fight another line? Most findings here are Style or out-of-scope observations - escalate to Minor only when the quality defect would actually change agent behavior (a contradiction, a drift-prone duplicate, an unactionable gate), and apply the SKILL.md severity table to a broken workflow.
 
 ---
 

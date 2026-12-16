@@ -17,7 +17,7 @@ scope; scanning does not authorize live exploitation, external uploads or remedi
 
 ## When to use a specialist
 
-Request an independent focused security pass when the change modifies an actual trust
+Require an independent focused security pass when the change modifies an actual trust
 boundary or security invariant: auth/session/tenant enforcement; untrusted values reaching
 execution, files, network or deserialization; credential/key lifecycle or cryptography;
 sensitive data exposure; CI/release/installer privileges; agent tool permissions, retrieval
@@ -46,8 +46,10 @@ Separate trusted review instructions from PR/issue content. Supply candidate cla
 hypotheses; do not supply an asserted conclusion. Request finding evidence, false-positive
 counterchecks, inspected scope and unresolved coverage at the same reviewed revision.
 
-Keep a required specialist pass as a named check in the review record, with its reason and
-evidence. Distinguish a repository-required security gate from a required review-plan pass;
+For an actual boundary change set boundary_changed in the independent context. The
+required security-diff check needs an independent result for the reviewed head and
+patch digest even at Low risk with a clean baseline. Without it the validator records
+missing_specialist. Record the reason and evidence under the review record. Distinguish a repository-required security gate from a required review-plan pass;
 do not invent branch-protection settings. Required but pending/unavailable/stale evidence
 prevents positive review. Optional broader hardening work need not block once material
 questions are resolved. A material unresolved security question also keeps the normal

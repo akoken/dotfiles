@@ -57,7 +57,8 @@ were rerun. A stale or conflicting report must not be presented as a current rev
 
 Verify current PR head and required checks still match the report. If new commits exist,
 invalidate affected evidence and complete the appropriate re-review before publishing.
-Never publish a stale positive verdict.
+Never publish a stale positive verdict. Include both computed verdicts and the last
+full round. A ready mark requires the bound difference approval.
 
 Choose the publication action from the user's request, separately from the report verdict.
 "Post the result as a comment" authorizes a plain PR comment only: never set APPROVE or
