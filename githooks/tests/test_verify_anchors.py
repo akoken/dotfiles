@@ -426,6 +426,86 @@ class VerifyAnchorsTests(unittest.TestCase):
                 self.assertEqual(['F4'], result['contract_admitted'])
 
 
+class ChangedLineTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        temp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(temp.cleanup)
+        cls.repo = Path(temp.name)
+        git(cls.repo, 'init', '-q')
+        lines = [f'item {n}\n' for n in range(1, 13)]
+        write(cls.repo, {'old.txt': ''.join(lines), 'entry.txt': 'original\n', 'deleted.txt': 'gone\n'})
+        git(cls.repo, 'add', '-A')
+        git(cls.repo, 'commit', '-qm', 'base')
+        cls.base = git(cls.repo, 'rev-parse', 'HEAD')
+        for name in ('old.txt', 'entry.txt', 'deleted.txt'):
+            (cls.repo / name).unlink()
+        lines[9] = 'updated\n'
+        del lines[3]
+        write(cls.repo, {'new.txt': ''.join(lines)})
+        (cls.repo / 'entry.txt').symlink_to('new.txt')
+        git(cls.repo, 'add', '-A')
+        git(cls.repo, 'commit', '-qm', 'rename, edit, delete and replace a file with a symlink')
+        cls.head = git(cls.repo, 'rev-parse', 'HEAD')
+        cls.changed = git(cls.repo, 'diff', '--find-renames', '--name-only', cls.base, cls.head).splitlines()
+
+    def check(self, item, *, base=None, head=None, changed=None):
+        subject = {'base': base or self.base, 'head': head or self.head, 'patch_digest': None}
+        record = {'schema_version': 3, 'subject': subject, 'findings': [item]}
+        return MODULE.check(record, expected_head=subject['head'], repo=self.repo,
+                            changed_files=self.changed if changed is None else changed)
+
+    def test_pure_deletion_cannot_claim_the_adjacent_unchanged_line(self):
+        item = finding(anchors=[{'path': 'new.txt', 'line': 3, 'quote': 'item 3'}])
+        result = self.check(item)
+        self.assertFalse(result['verified'])
+        self.assertEqual(['no causal changed line'], [m['problem'] for m in result['mismatches']])
+
+    def test_renamed_file_resolves_edits_at_head_and_removals_at_the_prior_path(self):
+        edit = finding(anchors=[{'path': 'new.txt', 'line': 9, 'quote': 'updated'}])
+        self.assertTrue(self.check(edit)['verified'])
+        item = finding(anchors=[{'path': 'new.txt', 'line': 3, 'quote': 'item 3'}])
+        item['removed'] = {'path': 'new.txt', 'line': 4, 'quote': 'item 4'}
+        result = self.check(item)
+        self.assertTrue(result['verified'], result)
+        self.assertIn({'finding': 'F1', 'anchor': 'removed', 'path': 'old.txt',
+                       'line': 4, 'commit': self.base}, result['resolved'])
+
+    def test_deleted_path_must_exist_at_base_even_if_listed_as_changed(self):
+        changed = self.changed + ['missing.txt']
+        deleted = self.check(finding(anchors=[{'path': 'deleted.txt'}]), changed=changed)
+        self.assertTrue(deleted['verified'], deleted)
+        missing = self.check(finding(anchors=[{'path': 'missing.txt'}]), changed=changed)
+        self.assertFalse(missing['verified'])
+        self.assertEqual([], missing['file_level'])
+
+    def test_symlink_replacement_is_file_level_not_a_removed_text_line(self):
+        path = self.check(finding(anchors=[{'path': 'entry.txt'}]))
+        self.assertTrue(path['verified'], path)
+        self.assertEqual('not a regular file at head', path['file_level'][0]['reason'])
+        item = finding(anchors=[{'path': 'new.txt', 'line': 9, 'quote': 'updated'}])
+        item['removed'] = {'path': 'entry.txt', 'line': 1, 'quote': 'original'}
+        result = self.check(item)
+        self.assertFalse(result['verified'])
+        self.assertEqual([('removed', 'line was not removed')],
+                         [(m['anchor'], m['problem']) for m in result['mismatches']])
+
+    def test_criss_cross_history_requires_a_unique_merge_base(self):
+        def commit(tree, message, *parents):
+            args = [arg for parent in parents for arg in ('-p', parent)]
+            return git(self.repo, 'commit-tree', tree + '^{tree}', '-m', message, *args)
+
+        left = commit(self.base, 'left', self.base)
+        right = commit(self.base, 'right', self.base)
+        base = commit(self.base, 'merge right into left', left, right)
+        head = commit(self.head, 'merge left into right', right, left)
+        self.assertCountEqual([left, right], git(self.repo, 'merge-base', '--all', base, head).splitlines())
+        item = finding(anchors=[{'path': 'new.txt', 'line': 9, 'quote': 'updated'}])
+        self.assertTrue(self.check(item, base=left, head=head)['verified'])
+        with self.assertRaisesRegex(MODULE.InvalidRecord, 'ambiguous merge base'):
+            self.check(item, base=base, head=head)
+
+
 VALIDATOR = ROOT / 'config/skills/pr-review2/scripts/review_record.py'
 
 

@@ -205,11 +205,12 @@ AURA is a CLI that reads files, runs shell commands, and ships skills to other u
 Include [visual verification](visual-testing.md) for affected views and terminal behavior.
 Check 2 only *runs* tests. This check asks whether the tests are worth running.
 
-For changed decision logic or tests exercising it, apply the pinned-runner precheck in
-SKILL.md; only with a project-pinned runner apply the bounded
-[mutation-testing stage](mutation-testing.md); a required stage without one stays unresolved. Investigate meaningful survivors against
-the actual contract. A survivor alone is not a current runtime bug or an extra blocker
-branch, and a high score does not establish that a test validates the right requirement.
+For changed decision logic or tests exercising it, follow the
+[mutation testing preflight](mutation-testing.md#preflight-and-bounded-execution).
+If no compatible project-pinned runner is available, record the reason for skipping an
+optional run or leave a required check unresolved. Investigate meaningful survivors
+against the actual contract. A survivor alone does not establish a runtime bug or a
+blocker. A high score does not establish that a test validates the right requirement.
 
 | What to check | Signal |
 |---|---|

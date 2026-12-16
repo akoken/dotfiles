@@ -2449,6 +2449,63 @@ class ReviewEvidenceTests(unittest.TestCase):
         self.rec['checks'][0]['head'] = PRIOR
         self.run_cli(2, 'stale check head')
 
+    def test_context_must_match_patch_digest_even_at_the_same_head(self):
+        self.run_cli(0)
+        self.ctx['patch_digest'] = 'd' * 64
+        self.run_cli(2, 'missing or stale review context')
+
+    def test_schema_two_rejects_each_schema_three_field_without_context(self):
+        self.rec = current()
+        self.run_cli(0, context=False)
+        for field in ('stages', 'round', 'design'):
+            with self.subTest(field=field):
+                self.rec = current(**{field: None})
+                self.run_cli(2, 'review context requires schema 3', context=False)
+
+    def test_executed_stages_must_name_the_tool(self):
+        stage = self.rec['stages']['mutation']
+        for status in ('passed', 'failed', 'partial'):
+            with self.subTest(status=status):
+                stage.update(status=status, tool='mutmut', reason='targeted run')
+                self.run_cli(0)
+                del stage['tool']
+                self.run_cli(2, 'mutation stage tool')
+
+    def test_unchanged_comparison_requires_matching_observations(self):
+        self.note('unchanged')
+        row = self.ctx['comparisons']['F1']
+        row['after'] = row['before']
+        self.run_cli(0)
+        row['after'] = '0'
+        self.run_cli(2, 'inconsistent unchanged comparison')
+
+    def test_follow_up_must_be_an_issue_url_even_when_also_disclosed(self):
+        self.change.update(status='deferred-with-rationale', security_boundary=False,
+                           non_blocking=relief('follow_up'))
+        self.rec['findings'].append(self.change)
+        url = 'https://github.com/example/project/issues/23'
+        for suffix, code in (('', 0), ('/../../pulls/9', 2)):
+            with self.subTest(suffix=suffix):
+                self.change['non_blocking']['issue'] = url + suffix
+                self.ctx['follow_ups']['F1'] = url + suffix
+                self.run_cli(code, 'author-disclosed issue URL' if code else None)
+
+    def test_class_instances_must_identify_distinct_locations(self):
+        self.note()
+        first = self.change['anchors'][0]
+        second = dict(first, line=3, quote='return 1')
+        self.change.update({'class': 'paging.offset', 'instances': [first, second]})
+        self.run_cli(0)
+        self.change['instances'][1] = dict(first)
+        self.run_cli(2, 'duplicate class instance')
+
+    def test_base_finding_cannot_claim_a_removed_line(self):
+        self.change['origin'] = 'base'
+        self.rec['findings'].append(self.change)
+        self.run_cli(0)
+        self.change['removed'] = dict(self.change['anchors'][0], quote='return page * size')
+        self.run_cli(2, 'removed line needs an active change finding')
+
     def test_mixed_known_and_unknown_criterion(self):
         self.note()
         self.change['non_blocking']['requirements'].append('R404')

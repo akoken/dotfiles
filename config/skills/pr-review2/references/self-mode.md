@@ -28,10 +28,12 @@ Run affected tests, not the full suite by default. Record each actual command an
 The required local gates replace CI for self mode; pending remote CI is not a failed gate
 for a PR that does not exist yet.
 
-Apply [mutation testing](mutation-testing.md) to qualifying logic/test changes only under
-the pinned-runner precheck in SKILL.md and only after the selected normal tests pass. Reuse the same scope, resource budget, survivor triage,
-and required-vs-optional gate rules as peer review. Include actual mutation evidence or
-the explicit skip/setup reason in the draft PR body's Testing and Known gaps sections.
+For qualifying logic or test changes, follow the
+[mutation testing preflight](mutation-testing.md#preflight-and-bounded-execution).
+Run mutations only with a compatible project-pinned runner after the selected normal
+tests pass. Use the same scope, resource budget, survivor triage and gate rules as peer
+review. Include the evidence or the reason for skipping or needing setup in the draft
+PR body's Testing and Known gaps sections.
 
 For visible changes apply [visual verification](visual-testing.md) and include its
 outcome and limits in the draft. The short chat summary never replaces the full draft.
