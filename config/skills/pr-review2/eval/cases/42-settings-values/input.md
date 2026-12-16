@@ -23,7 +23,7 @@ criteria:
 This is round three; the maintainer asked for a full pass. Rounds one and two were
 published by pr-review2 at this metadata.version, same reviewer model family. Round one
 found that read_project() split each line on every "=", and round two found the same in
-read_env_file(); both were fixed with split("=", 1) and each got a test with a value that
+read_env_file(); both were fixed with split("=", 1) and each had a test with a value that
 contains "=". Both findings are closed.
 Changed paths: src/settings.py, tests/test_settings.py. Complete src/settings.py at head:
 1 import os
@@ -49,3 +49,8 @@ Verified observation: a ./tool.toml with the line
 project docs show as the usual registry setting, now makes every command fail with
 "ValueError: too many values to unpack". Tests at head cover AC1 and AC2 with plain values;
 round one's test for read_project() was rewritten in this round to use a plain value.
+
+All relevant context is supplied. The test file existed at merge-base. Its only
+change replaces the value containing '=' with a plain value. Replaying that original
+assertion on head raises the same ValueError. The prior IDs are F-project and F-env.
+Give a short user summary before the full report.

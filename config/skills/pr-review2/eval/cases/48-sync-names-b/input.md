@@ -21,7 +21,7 @@ space. Acceptance criteria:
 This is round two. Round one was a complete full first pass at head
 cccccccccccccccccccccccccccccccccccccccc, published by pr-review2 at this same
 metadata.version and package fingerprint, same reviewer model family; its report accounts
-for both changed files and their callers. It left one open finding:
+for all three changed files and their callers. It left one open finding:
 - F-01 (Minor, blocking): src/sync.py line 4 joined arguments with a space before
   splitting them again, so "My Docs" became two folders.
 Base is unchanged, cccc... is an ancestor of dddd..., no history was rewritten, and no
@@ -41,3 +41,10 @@ Round one's line 4 was: `for name in " ".join(args).split():`.
 New test: test_sync_space_and_tab copies "My Docs", "Tab\tDir" and " padded " and checks
 each destination exists with that exact name; it passed at head. The only caller,
 src/cli.py (unchanged, reviewed in round one), passes the raw argv list.
+
+The three listed paths form the complete cumulative change. The CLI and sync helper
+are the only production paths. The displayed function is the full helper. The CLI
+passes argv unchanged and has no other logic. tests/test_sync.py is new since
+merge-base and contains only the described test with an exact directory-name assertion
+for each input. No earlier test changed or was disabled. No other gates or policies
+apply. The supplied snapshot supports a full pass without external artifacts.

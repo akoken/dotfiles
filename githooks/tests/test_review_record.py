@@ -853,7 +853,7 @@ class RunStatusTests(unittest.TestCase):
                                        'cause': 'quota'}]
         with self.assertRaisesRegex(MODULE.InvalidRecord, 'schema 2 field in schema 1 record'):
             self.evaluate(value, changed_files=TWO_FILES)
-        for version in (0, 3, '2', True):
+        for version in (0, 4, '2', True):
             with self.subTest(version=version):
                 with self.assertRaisesRegex(MODULE.InvalidRecord, 'unsupported schema'):
                     self.evaluate(current(schema_version=version))
@@ -1254,6 +1254,7 @@ class NonBlockingTests(unittest.TestCase):
     """Peer materiality relaxes only branch 1 for a Minor; self and general stay strict."""
 
     def evaluate(self, value, **options):
+        options.setdefault('min_schema', 2)
         options.setdefault('expected_profile', value['profile'])
         options.setdefault('expected_requirements', EXPECTED_REQUIREMENTS)
         return ReviewRecordTests.evaluate(self, value, **options)
@@ -1413,7 +1414,7 @@ class NonBlockingTests(unittest.TestCase):
             changed.write_text(json.dumps(['src/paging.py']))
             requirements.write_text(json.dumps(EXPECTED_REQUIREMENTS))
             args = [sys.executable, str(SCRIPT), str(artifact), '--expected-profile', 'aura-peer',
-                    '--expected-base', BASE, '--expected-head', HEAD, '--changed-files', str(changed),
+                    '--min-schema', '2', '--expected-base', BASE, '--expected-head', HEAD, '--changed-files', str(changed),
                     '--require-check', 'tests', '--policy-known', '--expected-requirements', str(requirements)]
             result = subprocess.run(args, capture_output=True, text=True)
             self.assertEqual(0, result.returncode, result.stdout + result.stderr)
@@ -1444,7 +1445,7 @@ class AcceptanceInventoryTests(unittest.TestCase):
                 'R3': 'An invalid offset returns an error',
             }))
             args = [sys.executable, str(script), str(artifact), '--expected-profile', profile,
-                    '--expected-base', BASE, '--expected-head', HEAD, '--changed-files', str(changed),
+                    '--min-schema', '2', '--expected-base', BASE, '--expected-head', HEAD, '--changed-files', str(changed),
                     '--require-check', 'tests', '--policy-known', '--expected-requirements', str(requirements)]
             second = {'id': 'R2', 'text': 'Empty input returns an empty page',
                       'state': 'met', 'implementation': ['src/paging.py:3'],
@@ -1498,7 +1499,7 @@ class AcceptanceInventoryTests(unittest.TestCase):
     def test_changed_criterion_text_does_not_satisfy_expected_id(self):
         with self.assertRaisesRegex(PEER_MODULE.InvalidRecord, 'criterion text differs'):
             PEER_MODULE.evaluate(
-                peer(), expected_profile='aura-peer', expected_base=BASE, expected_head=HEAD,
+                peer(), min_schema=2, expected_profile='aura-peer', expected_base=BASE, expected_head=HEAD,
                 changed_files=['src/paging.py'], required_checks=['tests'], policy_known=True,
                 expected_requirements={'R1': 'First page starts at offset one'})
 
@@ -1514,7 +1515,8 @@ class BoundaryGapTests(unittest.TestCase):
     """A proven Minor defect with an unresolved boundary is neither blocker nor relief: NEEDS_REVIEW."""
 
     def evaluate(self, module, value, **options):
-        params = {'expected_profile': value['profile'], 'expected_base': BASE, 'expected_head': HEAD,
+        params = {'min_schema': 2 if value['profile'] != 'general' else None,
+                  'expected_profile': value['profile'], 'expected_base': BASE, 'expected_head': HEAD,
                   'changed_files': ['src/paging.py'], 'required_checks': ['tests'], 'policy_known': True,
                   'expected_requirements': EXPECTED_REQUIREMENTS}
         params.update(options)
@@ -1655,7 +1657,8 @@ class IssueBoundScopeTests(unittest.TestCase):
     """Issue-bound peer scope turns verified out-of-criteria findings into notes; default stays strict."""
 
     def evaluate(self, module, value, **options):
-        params = {'expected_profile': value['profile'], 'expected_base': BASE, 'expected_head': HEAD,
+        params = {'min_schema': 2 if value['profile'] != 'general' else None,
+                  'expected_profile': value['profile'], 'expected_base': BASE, 'expected_head': HEAD,
                   'changed_files': ['src/paging.py'], 'required_checks': ['tests'], 'policy_known': True,
                   'expected_requirements': EXPECTED_REQUIREMENTS}
         if value.get('scope') == 'issue-bound':
@@ -1898,7 +1901,7 @@ class IssueBoundScopeTests(unittest.TestCase):
                 requirements.write_text(json.dumps(EXPECTED_REQUIREMENTS))
                 frozen.write_text(json.dumps(FROZEN))
                 base = [sys.executable, str(script), str(artifact), '--expected-profile', 'aura-peer',
-                        '--expected-base', BASE, '--expected-head', HEAD, '--changed-files', str(changed),
+                        '--min-schema', '2', '--expected-base', BASE, '--expected-head', HEAD, '--changed-files', str(changed),
                         '--require-check', 'tests', '--policy-known', '--expected-requirements', str(requirements)]
                 bound_args = base + ['--expected-scope', 'issue-bound', '--frozen-requirements', str(frozen)]
                 result = subprocess.run(bound_args, capture_output=True, text=True)
@@ -1928,7 +1931,8 @@ MAINTAINER_ITEM = 'Maintainer decision: accept the pre-existing page overflow as
 
 class HardeningCase(unittest.TestCase):
     def evaluate(self, module, value, **options):
-        params = {'expected_profile': value['profile'], 'expected_base': BASE, 'expected_head': HEAD,
+        params = {'min_schema': 2 if value['profile'] != 'general' else None,
+                  'expected_profile': value['profile'], 'expected_base': BASE, 'expected_head': HEAD,
                   'changed_files': ['src/paging.py'], 'required_checks': ['tests'], 'policy_known': True,
                   'expected_requirements': EXPECTED_REQUIREMENTS}
         params.update(options)
@@ -2119,6 +2123,10 @@ class ResidualTests(HardeningCase):
 
 
 class MinimumSchemaTests(HardeningCase):
+    def evaluate(self, module, value, **options):
+        options.setdefault('min_schema', None)
+        return super().evaluate(module, value, **options)
+
     def legacy(self, profile):
         value = record()
         value['profile'] = profile
@@ -2129,10 +2137,12 @@ class MinimumSchemaTests(HardeningCase):
             for profile in ('aura-peer', 'aura-self'):
                 with self.subTest(profile=profile):
                     with self.assertRaisesRegex(module.InvalidRecord,
-                                                'schema 1 is below the minimum schema 2'):
+                                                'schema 1 is below the minimum schema 3'):
                         self.evaluate(module, self.legacy(profile))
                     self.assertEqual('APPROVE', self.evaluate(module, self.legacy(profile), min_schema=1)['verdict'])
-                    self.assertEqual('APPROVE', self.evaluate(module, current(profile=profile))['verdict'])
+                    with self.assertRaisesRegex(module.InvalidRecord, 'schema 2 is below the minimum schema 3'):
+                        self.evaluate(module, current(profile=profile))
+                    self.assertEqual('APPROVE', self.evaluate(module, current(profile=profile), min_schema=2)['verdict'])
         self.each_copy(check)
 
     def test_general_profile_keeps_schema_1_unless_the_call_requires_2(self):
@@ -2145,7 +2155,7 @@ class MinimumSchemaTests(HardeningCase):
 
     def test_minimum_schema_value_is_checked(self):
         def check(module):
-            for value in (0, 3, '2', True, 2.0):
+            for value in (0, 4, '2', True, 2.0):
                 with self.subTest(value=value):
                     with self.assertRaisesRegex(module.InvalidRecord, 'minimum schema'):
                         self.evaluate(module, current(), min_schema=value)
@@ -2304,7 +2314,7 @@ class NonBlockingNegativeTests(unittest.TestCase):
     RELAXES = 'non_blocking relaxes only the introduced-defect branch'
 
     def evaluate(self, module, value):
-        return module.evaluate(value, expected_profile='aura-peer', expected_base=BASE, expected_head=HEAD,
+        return module.evaluate(value, min_schema=2, expected_profile='aura-peer', expected_base=BASE, expected_head=HEAD,
                                changed_files=['src/paging.py'], required_checks=['tests'], policy_known=True,
                                expected_requirements=EXPECTED_REQUIREMENTS)
 
@@ -2371,6 +2381,230 @@ class NonBlockingNegativeTests(unittest.TestCase):
                     with self.assertRaisesRegex(module.InvalidRecord, self.RELAXES):
                         self.evaluate(module, value)
         self.each_copy(check)
+
+
+class ReviewEvidenceTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.folder = Path(self.temp.name)
+        self.ctx = {'base': BASE, 'head': HEAD, 'patch_digest': None, 'previous': None,
+                    'stages': {'mutation': 'optional', 'visual': 'not_applicable'},
+                    'comparisons': {}, 'follow_ups': {}}
+        self.rec = peer(schema_version=3, round=1, stages={
+            'mutation': {'status': 'skipped', 'reason': 'no pinned runner', 'scope': 'paging',
+                         'evidence': ['manifest:tools']},
+            'visual': {'status': 'not_applicable', 'reason': 'pure library', 'scope': 'paging',
+                       'evidence': ['diff:paging']}})
+        self.change = finding(anchors=[{'path': 'src/paging.py', 'line': 2, 'quote': 'return 0'}])
+        self.required = ['tests']
+
+    def write(self, name, value):
+        path = self.folder / name
+        path.write_text(json.dumps(value))
+        return str(path)
+
+    def run_cli(self, code, message=None, *, context=True, script=PEER_SCRIPT):
+        args = [sys.executable, '-I', str(script), self.write('review.json', self.rec),
+                '--expected-profile', self.rec['profile'], '--expected-base', BASE, '--expected-head', HEAD,
+                '--changed-files', self.write('changed.json', ['src/paging.py']), '--policy-known',
+                '--expected-requirements', self.write('requirements.json', EXPECTED_REQUIREMENTS)]
+        if context:
+            args.extend(['--review-context', self.write('context.json', self.ctx)])
+        if self.rec.get('scope') == 'issue-bound':
+            args.extend(['--expected-scope', 'issue-bound',
+                         '--frozen-requirements', self.write('frozen.json', EXPECTED_REQUIREMENTS)])
+        for check in self.required:
+            args.extend(['--require-check', check])
+        result = subprocess.run(args, capture_output=True, text=True)
+        self.assertEqual(code, result.returncode, result.stdout + result.stderr)
+        data = json.loads(result.stdout)
+        self.assertEqual(code != 2, data['valid'])
+        if message:
+            self.assertIn(message, ' '.join(data['errors'] + data.get('incomplete_reasons', [])))
+        return data
+
+    def note(self, kind='new_surface'):
+        self.rec.update(scope='issue-bound', findings=[self.change])
+        self.change.update(non_blocking=outside(), security_boundary=False)
+        self.ctx['comparisons']['F1'] = {'kind': kind, 'input': 'page=2', 'before': 'unsupported',
+                                         'after': '0', 'impact': 'extra mode', 'evidence': ['trace:offset']}
+
+    def prior(self, family=None, number=2):
+        self.ctx['previous'] = {'head': PRIOR, 'round': number, 'findings': {'F0': family}}
+        self.rec.update(round=number + 1, rereview={'previous_head': PRIOR, 'prior_finding_ids': ['F0']})
+        old = dict(self.change, id='F0', status='fixed-and-verified')
+        if family:
+            old.update({'class': family, 'instances': old['anchors']})
+        self.rec['findings'].append(old)
+
+    def test_current_in_both_packages_and_legacy_opt_in(self):
+        for script in (PEER_SCRIPT, SCRIPT):
+            self.assertEqual(1, self.run_cli(0, script=script)['round'])
+            self.run_cli(2, 'review context', context=False, script=script)
+        self.rec = peer()
+        self.run_cli(2, 'minimum schema 3', context=False)
+
+    def test_stale_check_with_current_subject(self):
+        self.rec['checks'][0]['head'] = PRIOR
+        self.run_cli(2, 'stale check head')
+
+    def test_mixed_known_and_unknown_criterion(self):
+        self.note()
+        self.change['non_blocking']['requirements'].append('R404')
+        self.run_cli(2, 'each related requirement')
+
+    def test_new_contract_claim_cannot_create_blocker(self):
+        self.rec['requirements'].append(dict(self.rec['requirements'][0], id='R2', state='unmet'))
+        self.rec['claimed_verdict'] = 'REQUEST_CHANGES'
+        self.run_cli(2, 'unexpected acceptance criterion')
+
+    def test_scope_exception_needs_independent_comparison(self):
+        self.note()
+        self.run_cli(0)
+        row = self.ctx['comparisons']['F1']
+        row.update(kind='regression', before='10', impact='page one repeated')
+        self.run_cli(2, 'regression')
+        self.change['non_blocking'] = relief()
+        self.run_cli(2, 'regression')
+        self.change.pop('non_blocking')
+        self.rec.update(claimed_verdict='REQUEST_CHANGES')
+        self.run_cli(1)
+        self.change['non_blocking'] = outside()
+        row.update(kind='unknown')
+        self.rec.update(claimed_verdict='NEEDS_REVIEW', claimed_run_status='incomplete')
+        self.run_cli(1, 'unresolved comparison')
+        self.ctx['comparisons'].clear()
+        self.run_cli(2, 'comparison')
+
+    def test_intent_and_documented_refusal_require_authority(self):
+        self.note()
+        row = self.ctx['comparisons']['F1']
+        for kind in ('intended', 'documented_refusal'):
+            row.update(kind=kind)
+            self.run_cli(2, 'authority')
+            row['authority'] = 'issue:321#refusal'
+            self.run_cli(0)
+            del row['authority']
+
+    def test_aspirational_doc_outside_frozen_contract(self):
+        self.note()
+        self.change.update(defect=False, reachable=False, blocking_reasons=['aspirational_doc'])
+        self.run_cli(0)
+        self.change.pop('non_blocking')
+        self.rec.update(claimed_verdict='REQUEST_CHANGES')
+        self.run_cli(2, 'aspirational_doc')
+
+    def test_previous_id_cannot_vanish_or_be_relabelled(self):
+        self.prior('paging.offset')
+        self.run_cli(0)
+        self.ctx['previous']['head'] = BASE
+        self.run_cli(2, 'previous head')
+        self.ctx['previous']['head'] = PRIOR
+        self.rec['findings'][0]['class'] = 'other.rule'
+        self.run_cli(2, 'prior class')
+        self.rec['findings'].clear()
+        self.rec['rereview']['prior_finding_ids'].clear()
+        self.run_cli(2, 'prior finding inventory')
+        del self.rec['rereview']
+        self.rec['round'] = 1
+        self.run_cli(2, 'previous')
+
+    def test_round_three_active_class_even_when_relaxed(self):
+        self.note()
+        self.prior('paging.offset')
+        self.change.update({'class': 'paging.offset', 'instances': self.change['anchors'],
+                            'present_at_previous_head': 'no'})
+        self.run_cli(2, 'design')
+        self.rec['design'] = {'paging.offset': {'ids': ['F0', 'F1'], 'cause': 'parallel parsing',
+                                               'alternative': 'one parser', 'tradeoff': 'shared dependency'}}
+        self.assertEqual(['paging.offset'], self.run_cli(0)['recurring_classes'])
+        self.rec['design']['paging.offset']['ids'] = ['F1']
+        self.run_cli(2, 'design')
+        self.rec['round'] = 2
+        self.run_cli(2, 'round')
+
+    def test_different_families_and_closed_findings_do_not_trigger_design(self):
+        self.note()
+        self.prior('paging.offset')
+        self.change.update({'class': 'paging.limit', 'instances': self.change['anchors'],
+                            'present_at_previous_head': 'no'})
+        self.assertEqual([], self.run_cli(0)['recurring_classes'])
+        self.rec['design'] = {'paging.offset': {}}
+        self.run_cli(2, 'design')
+
+    def test_fix_and_follow_up_identity(self):
+        self.prior(number=1)
+        self.change.update(security_boundary=False, non_blocking=relief('fix_surface'),
+                           present_at_previous_head='no')
+        self.rec['findings'].append(self.change)
+        self.change['non_blocking']['prior_id'] = 'F99'
+        self.run_cli(2, 'prior_id')
+        self.change['non_blocking']['prior_id'] = 'F0'
+        self.run_cli(0)
+        self.change.update(status='deferred-with-rationale', non_blocking=relief('follow_up'))
+        url = 'https://github.com/example/project/issues/23'
+        self.change['non_blocking']['issue'] = url
+        self.run_cli(2, 'follow-up')
+        self.ctx['follow_ups']['F1'] = url
+        self.run_cli(0)
+        self.change['non_blocking']['issue'] = 'later'
+        self.ctx['follow_ups']['F1'] = 'later'
+        self.run_cli(2, 'follow-up')
+
+    def test_stages_require_explicit_scope_and_matching_gate(self):
+        self.ctx['head'] = PRIOR
+        self.run_cli(2, 'review context')
+        self.ctx['head'] = HEAD
+        for name in ('mutation', 'visual'):
+            saved = self.rec['stages'].pop(name)
+            self.run_cli(2, 'stages')
+            self.rec['stages'][name] = saved
+        self.rec['stages']['visual']['status'] = 'passed'
+        self.run_cli(2, 'visual')
+        self.ctx['stages']['visual'] = 'required'
+        self.required.append('visual')
+        self.rec['stages']['visual'].update(status='partial', tool='Playwright', reason='runner unavailable')
+        self.rec.update(claimed_verdict='NEEDS_REVIEW', claimed_run_status='incomplete')
+        self.run_cli(1, 'missing required check')
+        self.rec['checks'].append(dict(self.rec['checks'][0], id='visual'))
+        self.run_cli(2, 'visual')
+        self.rec['stages']['visual']['status'] = 'passed'
+        self.rec.update(claimed_verdict='APPROVE', claimed_run_status='complete')
+        self.run_cli(0)
+
+    def test_omitted_regression_cannot_be_hidden_by_removing_relief(self):
+        self.note('regression')
+        self.rec['findings'].clear()
+        self.run_cli(2, 'comparison without active finding')
+
+    def test_round_cap_respects_churn_and_blockers_independently_of_design(self):
+        self.prior()
+        self.assertFalse(self.run_cli(0)['requires_reassessment'])
+        self.ctx['another_cycle'] = True
+        self.assertTrue(self.run_cli(0)['requires_reassessment'])
+        self.ctx['another_cycle'] = False
+        self.rec['findings'][0]['status'] = 'open'
+        self.rec['claimed_verdict'] = 'REQUEST_CHANGES'
+        self.assertTrue(self.run_cli(1)['requires_reassessment'])
+
+    def test_current_stage_policy_cannot_be_silently_weakened(self):
+        self.ctx['stages']['mutation'] = 'required'
+        self.run_cli(2, 'mutation stage policy')
+        self.required.append('mutation')
+        self.rec.update(claimed_verdict='NEEDS_REVIEW', claimed_run_status='incomplete')
+        self.run_cli(1, 'missing required check: mutation')
+        self.rec['checks'].append(dict(self.rec['checks'][0], id='mutation', status='unavailable',
+                                       cause='environment'))
+        self.run_cli(1, 'unresolved check: mutation')
+
+    def test_general_and_self_stages_and_unavailable_history(self):
+        for profile in ('general', 'aura-self'):
+            self.rec.update(profile=profile, round=None)
+            self.ctx['previous'] = 'unknown'
+            self.run_cli(0)
+            self.rec['round'] = 1
+            self.run_cli(2, 'round')
 
 
 if __name__ == '__main__':

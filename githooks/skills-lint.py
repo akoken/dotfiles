@@ -10,7 +10,7 @@ from urllib.parse import unquote, urlsplit
 HARNESSES = ('claude', 'codex', 'copilot', 'opencode')
 REVIEW_SKILLS = ('code-review-expert2', 'pr-review2')
 REVIEW_SHARED_FILES = (
-    'references/review-protocol.md', 'references/mutation-testing.md',
+    'references/review-protocol.md', 'references/mutation-testing.md', 'references/visual-testing.md',
     'references/security-routing.md', 'references/review-record.md',
     'scripts/review_record.py', 'scripts/verify_anchors.py', 'references/focused-reviews.md',
 )

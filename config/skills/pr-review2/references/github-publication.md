@@ -40,7 +40,8 @@ artifact links as supplements. Do not upload raw artifacts elsewhere or commit t
 to make links work. Redact secrets, PII and private host details without destroying the
 failure signal. Include relevant log excerpts, not every raw log or fixture payload.
 
-Keep the summary visible and place long finding/evidence sections inside <details> if useful.
+Keep the short decision summary and any recurring design recommendation visible.
+By default place long finding and evidence sections inside <details> with useful titles.
 If the body cannot fit, use numbered continuation comments on the same authorized PR and
 cross-link them; preserve every finding, evidence qualification and SHA. Do not truncate
 silently. Keep an index of the submitted parts for final verification.

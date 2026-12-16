@@ -18,6 +18,8 @@ executed. Two checks run:
    finding, not admitted through the contract with unmet_requirement,
    contradicted_claim or missing_issue) has a verified quote at head: in a
    changed file for origin change, in any file for origin base or unknown.
+   Schema 3 also locates each instance and requires a changed line or
+   verified removal for a change-origin code finding.
    The only exception is a path-only anchor on a file with no line to quote
    at head (absent, not a regular file, not UTF-8, or blank), a changed file
    for origin change. An absent path counts only when the trusted changed-file
@@ -35,6 +37,7 @@ import argparse
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -120,6 +123,40 @@ class CommitTree:
         return None, ABSENT
 
 
+class ChangedLines:
+    def __init__(self, tree, base):
+        require(isinstance(base, str) and record_tools.SHA.fullmatch(base), 'expected base')
+        self.tree = tree
+        merge_base = tree.git('merge-base', '--all', base, tree.head).decode().splitlines()
+        require(len(merge_base) == 1, 'ambiguous merge base')
+        self.base = CommitTree(tree.repo, merge_base[0])
+        self.blobs, self.cache = {}, {}
+        raw = tree.git('diff', '--raw', '-z', '--no-abbrev', '--no-ext-diff', '--no-textconv',
+                       '--find-renames', self.base.head, tree.head, '--')
+        fields = iter(raw.split(b'\0'))
+        for meta in fields:
+            if not meta:
+                break
+            old_mode, mode, before, after, status = meta[1:].split()
+            old = os.fsdecode(next(fields))
+            path = os.fsdecode(next(fields)) if status.startswith(b'R') else old
+            self.blobs[path] = (old, old_mode, mode, before.decode(), after.decode())
+
+    def contains(self, path, line, removed=False):
+        if path not in self.blobs:
+            return False
+        _, old_mode, mode, before, after = self.blobs[path]
+        if mode not in REGULAR_MODES or old_mode not in REGULAR_MODES:
+            return not removed and mode in REGULAR_MODES
+        if path not in self.cache:
+            diff = self.tree.git('diff', '--no-ext-diff', '--no-textconv', '--no-color', '--text',
+                                 '--unified=0', '--inter-hunk-context=0', before, after, '--')
+            hunks = re.findall(rb'^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@', diff, re.M)
+            self.cache[path] = [(int(a), int(b or 1), int(c), int(d or 1)) for a, b, c, d in hunks]
+        return any((a <= line < a + b if removed else c <= line < c + d)
+                   for a, b, c, d in self.cache[path])
+
+
 def resolve(tree, anchor, where):
     """Return (line, None) when the quote names exactly one line of tree, else (None, problem)."""
     lines, problem = tree.lines(anchor['path'])
@@ -168,6 +205,8 @@ def check(record, *, expected_head, changed_files, repo):
             require(isinstance(finding['blocking_reasons'], list), 'blocking reasons')
             record_tools.anchors(finding['anchors'], 'finding anchors', finding['route'] == 'finding')
         tree = CommitTree(repo, expected_head)
+        strict = record.get('schema_version') == 3
+        delta = ChangedLines(tree, subject['base']) if strict and findings else None
         trees = {expected_head: tree}
         mismatches, resolved, file_level, exempt, unlocated = [], [], [], [], []
 
@@ -186,7 +225,12 @@ def check(record, *, expected_head, changed_files, repo):
 
         for finding in findings:
             quoted, active = set(), finding['status'] in ACTIVE
-            for index, anchor in enumerate(finding['anchors']):
+            instances = record_tools.class_instances(finding) if strict and 'instances' in finding else []
+            causal = False
+            for index, anchor in enumerate(finding['anchors'] + instances):
+                instance = index >= len(finding['anchors'])
+                if instance:
+                    index = 'instances:' + str(index - len(finding['anchors']))
                 if not isinstance(anchor, dict):
                     unlocated.append(finding['id'])
                     continue
@@ -205,8 +249,10 @@ def check(record, *, expected_head, changed_files, repo):
                 if problem:
                     mismatch(finding, index, anchor, problem)
                     continue
-                if commit == expected_head:
+                if commit == expected_head and not instance:
                     quoted.add(anchor['path'])
+                    if strict and anchor['path'] in changed and delta.contains(anchor['path'], line):
+                        causal = True
                 resolved.append({'finding': finding['id'], 'anchor': index,
                                  'path': anchor['path'], 'line': line, 'commit': commit})
             # A closed finding's file may have left the diff (a fix restoring it to base).
@@ -216,7 +262,24 @@ def check(record, *, expected_head, changed_files, repo):
                 exempt.append(finding['id'])
                 continue
             in_diff = finding['origin'] == 'change'
-            if quoted & changed if in_diff else quoted:
+            if strict and 'removed' in finding:
+                removed = finding['removed']
+                record_tools.removed_line(removed)
+                path = removed['path']
+                if path not in changed or path not in delta.blobs or not in_diff:
+                    mismatch(finding, 'removed', removed, 'removal outside changed paths')
+                    continue
+                old = delta.blobs[path][0]
+                line, error = resolve(delta.base, dict(removed, path=old), delta.base.head)
+                if error or not delta.contains(path, line, removed=True):
+                    mismatch(finding, 'removed', removed, error or 'line was not removed')
+                    continue
+                resolved.append({'finding': finding['id'], 'anchor': 'removed',
+                                 'path': old, 'line': line, 'commit': delta.base.head})
+                causal = True
+            if not in_diff and quoted:
+                continue
+            if in_diff and quoted & changed and (not strict or causal):
                 continue
             # A file in scope with no quotable line (deleted, binary, empty) anchors by path alone;
             # the exception is listed so the report can disclose it.
@@ -224,19 +287,23 @@ def check(record, *, expected_head, changed_files, repo):
             for index, anchor in enumerate(finding['anchors']):
                 if isinstance(anchor, dict) and 'quote' not in anchor:
                     reason = unquotable(tree, anchor['path'])
+                    if strict and reason == ABSENT and delta.base.lines(anchor['path'])[1] == ABSENT:
+                        continue
                     if reason and (anchor['path'] in changed or (not in_diff and reason != ABSENT)):
                         exceptions.append({'finding': finding['id'], 'anchor': index,
                                            'path': anchor['path'], 'reason': reason})
             if exceptions:
                 file_level.extend(exceptions)
             else:
-                mismatch(finding, None, None, 'no verified quote in a changed file' if in_diff
-                         else 'no verified quote at head')
+                problem = 'no verified quote at head'
+                if in_diff:
+                    problem = 'no causal changed line' if strict else 'no verified quote in a changed file'
+                mismatch(finding, None, None, problem)
         return {'valid': True, 'verified': not mismatches, 'head': expected_head,
                 'mismatches': mismatches, 'resolved': resolved, 'file_level': file_level,
                 'contract_admitted': sorted(exempt), 'string_anchors': sorted(set(unlocated)),
                 'errors': []}
-    except (KeyError, TypeError, AttributeError) as error:
+    except (KeyError, TypeError, AttributeError, StopIteration) as error:
         raise InvalidRecord('missing or malformed record field') from error
 
 

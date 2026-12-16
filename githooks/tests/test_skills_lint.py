@@ -115,7 +115,7 @@ Run `scripts/missing.py`.
     def test_review_shared_resources_detect_drift_and_missing_pair(self):
         self.add_review_pair()
         self.assertEqual([], MODULE.lint(self.root))
-        for relative in ('references/review-protocol.md', 'references/focused-reviews.md'):
+        for relative in ('references/review-protocol.md', 'references/focused-reviews.md', 'references/visual-testing.md'):
             with self.subTest(relative=relative):
                 path = self.root / 'config/skills/pr-review2' / relative
                 original = path.read_bytes()
@@ -124,6 +124,20 @@ Run `scripts/missing.py`.
                 path.unlink()
                 self.assertIn('missing shared review resource', self.findings())
                 path.write_bytes(original)
+
+    def test_shared_review_scenarios_stay_aligned(self):
+        skills = MODULE_PATH.parents[1] / 'config/skills'
+        general = skills / 'code-review-expert2/eval/cases'
+        peer = skills / 'pr-review2/eval/cases'
+        for name in ('editor-a', 'editor-b', 'labels-a', 'labels-b', 'console-width',
+                     'rate-a', 'rate-b', 'rate-c', 'export-terminal', 'export-columns', 'csv-fields',
+                     'daily-report'):
+            with self.subTest(name=name):
+                left, = general.glob('??-' + name)
+                right, = peer.glob('??-' + name)
+                self.assertEqual((left / 'oracle.md').read_text(), (right / 'oracle.md').read_text())
+                self.assertEqual((left / 'input.md').read_text(),
+                                 (right / 'input.md').read_text().replace('AURA peer mode', 'general review mode'))
 
     def test_review_skill_cannot_be_installed_without_its_pair(self):
         folder = self.root / 'config/skills/code-review-expert2'

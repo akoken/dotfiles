@@ -2,7 +2,7 @@
 name: code-review-expert2
 description: "Review a diff, branch, commit range, or PR using verified findings, explicit coverage, risk-based re-review, and an incomplete-review verdict. Use for general code reviews; use pr-review2 for AURA merge-readiness or pre-PR self-review."
 metadata:
-  version: "2.11.1"
+  version: "2.12.0"
   derived-from: code-review-expert
 ---
 
@@ -92,7 +92,7 @@ not applicable. Re-review may narrow that surface under the protocol, not silent
 - **Tests:** assess whether assertions would catch the changed behavior breaking; inspect
   existing and new coverage, error/boundary cases, weakened tests, and introduced flakiness.
   Use focused tests or E2E evidence appropriate to the change, not a full suite by default.
-  For changed decision logic or tests exercising it, apply the bounded
+  For changed decision logic, related tests or a required run, apply the pinned-runner precheck and bounded
   [mutation-testing stage](references/mutation-testing.md) after normal tests pass. State
   applicability even when skipped; survivors and score alone never create a blocker.
 - **Removal:** read [removal plan](references/removal-plan.md) when the diff leaves obsolete
@@ -104,6 +104,12 @@ When the user requests them, keep them optional and separate from actionable def
 Documentation, config, and skill prose can cause real product failures; do not filter
 them as style merely because they are not executable source.
 
+
+For every review classify mutation and visual applicability from changed behavior and
+affected callers. Use [visual verification](references/visual-testing.md) for visible
+effects, including terminal output and indirect UI changes. Keep skipped stages explicit.
+Follow the [review protocol](references/review-protocol.md) for recurring classes and
+the short user summary, including the design recommendation from round three.
 
 Use the applicable lenses in [focused reviews](references/focused-reviews.md) for changed
 error/fallback paths, type invariants, affected comments and test resilience. Integrate them
@@ -146,6 +152,8 @@ input invalidates affected conclusions and may require INCOMPLETE.
 
 ## Evidence record and requirements
 
+Capture the independent schema 3 review context, including prior findings and the two
+stage decisions. Pass --min-schema 3 and --review-context with the trusted input file.
 Use [review record](references/review-record.md) for a real review: map each explicit
 acceptance criterion to implementation and verification evidence against its exact text,
 record unresolved items, accept an author-recorded run under the record's rule without
@@ -158,7 +166,8 @@ invent a record just to satisfy the schema.
 
 ## Report
 
-Lead with the verdict and finding count. Include:
+Default to the protocol's short chat summary and link the full report. In the full report
+lead with the verdict and finding count. Include:
 
 - Skill identity: name, metadata.version and package fingerprint under the review record,
   and the reviewer host and model family that ran it.
@@ -170,6 +179,7 @@ Lead with the verdict and finding count. Include:
   states that the reused baseline came from a different or unknown reviewer skill identity.
 - Commands/checks actually run, outcomes, skipped work and unresolved verification.
   Include measured review/test/CI-wait timing under the review record; unknown stays unknown.
+- Visual applicability, surface, tool, steps, result, comparison evidence and limits.
 - Mutation applicability/status, exact production/test scope, tool/config/revision identity,
   mutant outcomes and incomplete scope, with classified survivor evidence when applicable.
 - Findings table: stable ID, location, severity, Blocker?, trigger/call path, expected vs
