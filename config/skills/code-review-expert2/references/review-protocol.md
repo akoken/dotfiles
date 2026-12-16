@@ -141,6 +141,13 @@ A recommendation alone never creates a peer blocker or requires the author to ad
 particular solution. An open blocker or another automated fix cycle triggers the pause
 below. Never pause just for a clean third round.
 
+For real reviews retain the bound record even for local approval. Show both computed
+verdicts and the latest full round in the report and any merge question. Read readiness
+and delivery from difference. Recheck every prior tool blocker, including gates and
+criteria. An open blocker takes priority over an incomplete comparison or missing check.
+A full pass compares against the trusted base. A delta compares against the pinned
+previous head and needs the verified history below.
+
 Default chat output: use the user's language. Lead with verdict, blocker and finding
 counts. With no actionable findings, say so in one sentence and still name any open
 gate. Show at most the three most important findings with ID, user impact, location and

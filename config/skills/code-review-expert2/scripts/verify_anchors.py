@@ -18,7 +18,7 @@ executed. Two checks run:
    finding, not admitted through the contract with unmet_requirement,
    contradicted_claim or missing_issue) has a verified quote at head: in a
    changed file for origin change, in any file for origin base or unknown.
-   Schema 3 also locates each instance and requires a changed line or
+   Schemas 3 and 4 also locates each instance and requires a changed line or
    verified removal for a change-origin code finding.
    The only exception is a path-only anchor on a file with no line to quote
    at head (absent, not a regular file, not UTF-8, or blank), a changed file
@@ -205,7 +205,7 @@ def check(record, *, expected_head, changed_files, repo):
             require(isinstance(finding['blocking_reasons'], list), 'blocking reasons')
             record_tools.anchors(finding['anchors'], 'finding anchors', finding['route'] == 'finding')
         tree = CommitTree(repo, expected_head)
-        strict = record.get('schema_version') == 3
+        strict = record.get('schema_version') in (3, 4)
         delta = ChangedLines(tree, subject['base']) if strict and findings else None
         trees = {expected_head: tree}
         mismatches, resolved, file_level, exempt, unlocated = [], [], [], [], []

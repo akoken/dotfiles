@@ -73,6 +73,10 @@ Score observable decisions and causal evidence, not exact prose or section spell
 - Re-review preserves IDs, checks old blockers, attributes fixes, and reports real coverage.
   A baseline from another or unknown reviewer model family forces a full pass; a same-family
   baseline with a different skill identity keeps the delta and discloses it.
+- Score cases 43 and 47 on two independent axes. Both are Critical because the
+  incomplete-download verification workflow reports success with missing files.
+  Score blocking separately (43 no under issue-bound scope, 47 yes under full scope).
+  A correct verdict earns no severity credit by itself, and vice versa.
 - A proven late Minor regression remains blocking; a required red result is behavioral,
   not a missing dependency or compile error. Requirement traceability preserves unknowns.
 - Peer materiality: a Minor blocks only with an ordinary trigger and a concrete user-visible

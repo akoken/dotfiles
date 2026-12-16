@@ -62,8 +62,11 @@ Use [pr-review2](config/skills/pr-review2/SKILL.md) for AURA and
 [code-review-expert2](config/skills/code-review-expert2/SKILL.md) for general reviews.
 For an issue-limited teammate review explicitly include `Review scope: issue-bound` in
 the brief. This changes blocking eligibility while retaining inspection of the full PR.
-Both skills use [schema 3](config/skills/pr-review2/references/review-record.md) with
-independent history, scoped evidence and visual and mutation stage decisions. Keep the
+In pr-review2 2.17.0 and code-review-expert2 2.13.0,
+[schema 4](config/skills/pr-review2/references/review-record.md) binds local and PR
+approvals to tool-computed full assurance and difference verdicts. It checks fix
+comparisons, specialist results and changes to existing tests. Inspect archived schemas
+1 through 3 with an explicit matching minimum. Only schema 4 can report ready. Keep the
 shared files listed in `githooks/skills-lint.py` identical. CI checks the validators,
 fixtures and packaging. Behavioral evaluations are separate and require authorization.
 

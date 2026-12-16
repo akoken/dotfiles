@@ -54,7 +54,7 @@ def finding(**overrides):
 
 class ReviewRecordTests(unittest.TestCase):
     def evaluate(self, value, **options):
-        params = {'expected_profile': 'general', 'expected_base': BASE, 'expected_head': HEAD,
+        params = {'min_schema': 1, 'expected_profile': 'general', 'expected_base': BASE, 'expected_head': HEAD,
                   'changed_files': ['src/paging.py'], 'required_checks': ['tests'],
                   'policy_known': True, 'expected_requirements': EXPECTED_REQUIREMENTS}
         params.update(options)
@@ -337,7 +337,7 @@ class ReviewRecordTests(unittest.TestCase):
             artifact = folder / 'review.json'
             changed = folder / 'changed.json'
             changed.write_text(json.dumps(['src/paging.py']))
-            args = [sys.executable, str(SCRIPT), str(artifact), '--expected-profile', 'general', '--expected-base', BASE,
+            args = [sys.executable, str(SCRIPT), str(artifact), '--min-schema', '1', '--expected-profile', 'general', '--expected-base', BASE,
                     '--expected-head', HEAD, '--changed-files', str(changed),
                     '--require-check', 'tests', '--policy-known', *inventory_args(folder)]
             for state, expected_code in [('passed', 0), ('pending', 1)]:
@@ -518,7 +518,7 @@ class SkillIdentityTests(unittest.TestCase):
             value = record()
             value['skill'] = identity()
             artifact.write_text(json.dumps(value))
-            args = [sys.executable, str(SCRIPT), str(artifact), '--expected-profile', 'general',
+            args = [sys.executable, str(SCRIPT), str(artifact), '--min-schema', '1', '--expected-profile', 'general',
                     '--expected-base', BASE, '--expected-head', HEAD, '--changed-files', str(changed),
                     '--require-check', 'tests', '--policy-known', *inventory_args(folder)]
             for extra, code in [(['--expected-skill-version', '2.7.0'], 0),
@@ -853,7 +853,7 @@ class RunStatusTests(unittest.TestCase):
                                        'cause': 'quota'}]
         with self.assertRaisesRegex(MODULE.InvalidRecord, 'schema 2 field in schema 1 record'):
             self.evaluate(value, changed_files=TWO_FILES)
-        for version in (0, 4, '2', True):
+        for version in (0, 5, '2', True):
             with self.subTest(version=version):
                 with self.assertRaisesRegex(MODULE.InvalidRecord, 'unsupported schema'):
                     self.evaluate(current(schema_version=version))
@@ -889,7 +889,7 @@ class RunStatusTests(unittest.TestCase):
             folder = Path(directory)
             artifact, changed = folder / 'review.json', folder / 'changed.json'
             changed.write_text(json.dumps(['src/paging.py']))
-            args = [sys.executable, str(SCRIPT), str(artifact), '--expected-profile', 'general',
+            args = [sys.executable, str(SCRIPT), str(artifact), '--min-schema', '1', '--expected-profile', 'general',
                     '--expected-base', BASE, '--expected-head', HEAD, '--changed-files', str(changed),
                     '--require-check', 'tests', '--policy-known', *inventory_args(folder)]
             artifact.write_text(json.dumps(record()))
@@ -908,7 +908,7 @@ class RunStatusTests(unittest.TestCase):
             artifact, changed = folder / 'review.json', folder / 'changed.json'
             changed.write_text(json.dumps(TWO_FILES))
             artifact.write_text(json.dumps(scoped(current())))
-            args = [sys.executable, str(SCRIPT), str(artifact), '--expected-profile', 'general',
+            args = [sys.executable, str(SCRIPT), str(artifact), '--min-schema', '1', '--expected-profile', 'general',
                     '--expected-base', BASE, '--expected-head', HEAD, '--changed-files', str(changed),
                     '--require-check', 'tests', '--policy-known', *inventory_args(folder)]
             result = subprocess.run(args, capture_output=True, text=True)
@@ -1151,7 +1151,7 @@ class BaselineIdentityTests(unittest.TestCase):
                                                                     'delta.json'))
             changed.write_text(json.dumps(['src/paging.py']))
             delta.write_text(json.dumps(['src/paging.py']))
-            args = [sys.executable, str(SCRIPT), str(artifact), '--expected-profile', 'general',
+            args = [sys.executable, str(SCRIPT), str(artifact), '--min-schema', '1', '--expected-profile', 'general',
                     '--expected-base', BASE, '--expected-head', HEAD, '--changed-files', str(changed),
                     '--require-check', 'tests', '--policy-known', '--baseline-head', PRIOR,
                     '--delta-files', str(delta), '--expected-previous-head', PRIOR, *inventory_args(folder)]
@@ -1189,7 +1189,7 @@ class AnchorShapeTests(unittest.TestCase):
         value = record()
         value['findings'] = [finding(anchors=list(anchors), route=route, origin='base', defect=False)]
         value['claimed_verdict'] = 'APPROVE'
-        return MODULE.evaluate(value, expected_profile='general', expected_base=BASE,
+        return MODULE.evaluate(value, min_schema=1, expected_profile='general', expected_base=BASE,
                                expected_head=HEAD, changed_files=['src/paging.py'],
                                required_checks=['tests'], policy_known=True,
                                expected_requirements=EXPECTED_REQUIREMENTS)
@@ -1515,7 +1515,7 @@ class BoundaryGapTests(unittest.TestCase):
     """A proven Minor defect with an unresolved boundary is neither blocker nor relief: NEEDS_REVIEW."""
 
     def evaluate(self, module, value, **options):
-        params = {'min_schema': 2 if value['profile'] != 'general' else None,
+        params = {'min_schema': 2 if value['profile'] != 'general' else 1,
                   'expected_profile': value['profile'], 'expected_base': BASE, 'expected_head': HEAD,
                   'changed_files': ['src/paging.py'], 'required_checks': ['tests'], 'policy_known': True,
                   'expected_requirements': EXPECTED_REQUIREMENTS}
@@ -1657,7 +1657,7 @@ class IssueBoundScopeTests(unittest.TestCase):
     """Issue-bound peer scope turns verified out-of-criteria findings into notes; default stays strict."""
 
     def evaluate(self, module, value, **options):
-        params = {'min_schema': 2 if value['profile'] != 'general' else None,
+        params = {'min_schema': 2 if value['profile'] != 'general' else 1,
                   'expected_profile': value['profile'], 'expected_base': BASE, 'expected_head': HEAD,
                   'changed_files': ['src/paging.py'], 'required_checks': ['tests'], 'policy_known': True,
                   'expected_requirements': EXPECTED_REQUIREMENTS}
@@ -1931,7 +1931,7 @@ MAINTAINER_ITEM = 'Maintainer decision: accept the pre-existing page overflow as
 
 class HardeningCase(unittest.TestCase):
     def evaluate(self, module, value, **options):
-        params = {'min_schema': 2 if value['profile'] != 'general' else None,
+        params = {'min_schema': 2 if value['profile'] != 'general' else 1,
                   'expected_profile': value['profile'], 'expected_base': BASE, 'expected_head': HEAD,
                   'changed_files': ['src/paging.py'], 'required_checks': ['tests'], 'policy_known': True,
                   'expected_requirements': EXPECTED_REQUIREMENTS}
@@ -2137,17 +2137,19 @@ class MinimumSchemaTests(HardeningCase):
             for profile in ('aura-peer', 'aura-self'):
                 with self.subTest(profile=profile):
                     with self.assertRaisesRegex(module.InvalidRecord,
-                                                'schema 1 is below the minimum schema 3'):
+                                                'schema 1 is below the minimum schema 4'):
                         self.evaluate(module, self.legacy(profile))
                     self.assertEqual('APPROVE', self.evaluate(module, self.legacy(profile), min_schema=1)['verdict'])
-                    with self.assertRaisesRegex(module.InvalidRecord, 'schema 2 is below the minimum schema 3'):
+                    with self.assertRaisesRegex(module.InvalidRecord, 'schema 2 is below the minimum schema 4'):
                         self.evaluate(module, current(profile=profile))
                     self.assertEqual('APPROVE', self.evaluate(module, current(profile=profile), min_schema=2)['verdict'])
         self.each_copy(check)
 
-    def test_general_profile_keeps_schema_1_unless_the_call_requires_2(self):
+    def test_general_legacy_requires_explicit_archive_mode(self):
         def check(module):
-            self.assertEqual('APPROVE', self.evaluate(module, record())['verdict'])
+            with self.assertRaisesRegex(module.InvalidRecord, 'minimum schema 4'):
+                self.evaluate(module, record())
+            self.assertFalse(self.evaluate(module, record(), min_schema=1)['ready'])
             with self.assertRaisesRegex(module.InvalidRecord, 'below the minimum'):
                 self.evaluate(module, record(), min_schema=2)
             self.assertEqual('APPROVE', self.evaluate(module, current(), min_schema=2)['verdict'])
@@ -2155,7 +2157,7 @@ class MinimumSchemaTests(HardeningCase):
 
     def test_minimum_schema_value_is_checked(self):
         def check(module):
-            for value in (0, 4, '2', True, 2.0):
+            for value in (0, 5, '2', True, 2.0):
                 with self.subTest(value=value):
                     with self.assertRaisesRegex(module.InvalidRecord, 'minimum schema'):
                         self.evaluate(module, current(), min_schema=value)
@@ -2214,7 +2216,7 @@ class RequiredCheckIdentityTests(HardeningCase):
                 artifact, changed = root / 'review.json', root / 'changed.json'
                 artifact.write_text(json.dumps(self.with_checks(['CI//lint'])))
                 changed.write_text(json.dumps(['src/paging.py']))
-                result = subprocess.run([sys.executable, str(script), str(artifact), '--expected-profile', 'general',
+                result = subprocess.run([sys.executable, str(script), str(artifact), '--min-schema', '1', '--expected-profile', 'general',
                                          '--expected-base', BASE, '--expected-head', HEAD,
                                          '--changed-files', str(changed), '--require-check', 'CI//lint',
                                          '--policy-known', *inventory_args(root)], capture_output=True, text=True)
@@ -2383,7 +2385,7 @@ class NonBlockingNegativeTests(unittest.TestCase):
         self.each_copy(check)
 
 
-class ReviewEvidenceTests(unittest.TestCase):
+class EvidenceFixture(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -2404,11 +2406,12 @@ class ReviewEvidenceTests(unittest.TestCase):
         path.write_text(json.dumps(value))
         return str(path)
 
-    def run_cli(self, code, message=None, *, context=True, script=PEER_SCRIPT):
+    def run_cli(self, code, message=None, *, context=True, script=PEER_SCRIPT, extra=()):
         args = [sys.executable, '-I', str(script), self.write('review.json', self.rec),
                 '--expected-profile', self.rec['profile'], '--expected-base', BASE, '--expected-head', HEAD,
                 '--changed-files', self.write('changed.json', ['src/paging.py']), '--policy-known',
                 '--expected-requirements', self.write('requirements.json', EXPECTED_REQUIREMENTS)]
+        args.extend(extra)
         if context:
             args.extend(['--review-context', self.write('context.json', self.ctx)])
         if self.rec.get('scope') == 'issue-bound':
@@ -2423,6 +2426,12 @@ class ReviewEvidenceTests(unittest.TestCase):
         if message:
             self.assertIn(message, ' '.join(data['errors'] + data.get('incomplete_reasons', [])))
         return data
+
+
+class ReviewEvidenceTests(EvidenceFixture):
+    def run_cli(self, *args, archive=True, **options):
+        extra = ['--min-schema', str(self.rec['schema_version'])] if archive else []
+        return super().run_cli(*args, extra=extra, **options)
 
     def note(self, kind='new_surface'):
         self.rec.update(scope='issue-bound', findings=[self.change])
@@ -2443,7 +2452,7 @@ class ReviewEvidenceTests(unittest.TestCase):
             self.assertEqual(1, self.run_cli(0, script=script)['round'])
             self.run_cli(2, 'review context', context=False, script=script)
         self.rec = peer()
-        self.run_cli(2, 'minimum schema 3', context=False)
+        self.run_cli(2, 'minimum schema 4', context=False, archive=False)
 
     def test_stale_check_with_current_subject(self):
         self.rec['checks'][0]['head'] = PRIOR
@@ -2662,6 +2671,186 @@ class ReviewEvidenceTests(unittest.TestCase):
             self.run_cli(0)
             self.rec['round'] = 1
             self.run_cli(2, 'round')
+
+
+class PolicyTests(EvidenceFixture):
+    def setUp(self):
+        super().setUp()
+        self.rec.update(schema_version=4, reviewer=reviewer())
+        del self.rec['claimed_run_status']
+        self.ctx.update(boundary_changed=False, test_changes=[])
+        self.args = dict(expected_profile='aura-peer', expected_base=BASE, expected_head=HEAD,
+                         changed_files=['src/paging.py'], policy_known=True, required_checks=['tests'],
+                         expected_requirements=EXPECTED_REQUIREMENTS, review_context=self.ctx,
+                         expected_skill_version='2.7.0', expected_skill_fingerprint='e' * 64,
+                         expected_model_family='claude')
+
+    def evaluate(self, **options):
+        return PEER_MODULE.evaluate(self.rec, **(self.args | options))
+
+    def delta(self):
+        self.rec.update(round=2, rereview=delta_record()['rereview'])
+        self.rec['coverage'].update(mode='delta', **DELTA)
+        self.rec['rereview']['prior_finding_ids'] = ['F0']
+        self.rec['findings'] = [finding(id='F0', status='fixed-and-verified')]
+        self.ctx['previous'] = dict(base=BASE, head=PRIOR, round=1, findings={'F0': None},
+                                    blockers=['finding:F0'], last_full_round=1, comparison='valid')
+        self.args.update(expected_previous_head=PRIOR, expected_previous_model_family='claude', **DELTA)
+
+    def test_fix_needs_comparison_even_in_full_scope(self):
+        self.delta()
+        self.change.update(security_boundary=False, present_at_previous_head='no',
+                           non_blocking=dict(relief('fix_surface'), prior_id='F0'))
+        self.rec['findings'].append(self.change)
+        with self.assertRaisesRegex(PEER_MODULE.InvalidRecord, 'missing comparison'):
+            self.evaluate()
+        row = dict(kind='new_surface', input='page 1', before='unsupported', after='offset 10',
+                   impact='first ten skipped', evidence=['trace'])
+        self.ctx['comparisons']['F1'] = row
+        self.assertTrue(self.evaluate()['ready'])
+        row.update(kind='regression', before='offset 0')
+        with self.assertRaisesRegex(PEER_MODULE.InvalidRecord, 'regression cannot be relaxed'):
+            self.evaluate()
+        del self.change['non_blocking']
+        self.assertEqual(['finding:F1'], self.evaluate()['blockers'])
+
+    def test_boundary_needs_current_independent_result(self):
+        self.ctx['boundary_changed'] = True
+        check = dict(self.rec['checks'][0], id='security-diff', independent=True, patch_digest=None)
+        for changes in (None, {'independent': False}, {'head': PRIOR}, {'patch_digest': 'a' * 64},
+                        {'status': 'unavailable', 'cause': 'missing_specialist'}):
+            with self.subTest(changes=changes):
+                self.rec['checks'][1:] = [] if changes is None else [check | changes]
+                result = self.evaluate()
+                self.assertEqual('NEEDS_REVIEW', result['verdict'])
+                self.assertEqual(['missing_specialist'], result['run_status']['causes'])
+        self.rec['checks'][1:] = [check]
+        self.assertTrue(self.evaluate()['ready'])
+        self.rec['checks'].pop()
+        self.ctx['boundary_changed'] = False
+        self.assertTrue(self.evaluate()['ready'])
+
+    def test_test_inventory_gaps_and_verified_resolutions(self):
+        row = dict(id='T', justified=True, outcome='passed', evidence=['old assertion ran'])
+        self.ctx['test_changes'] = [row]
+        self.assertEqual('APPROVE', self.evaluate()['verdict'])
+        for justified, outcome in ((False, 'passed'), (True, 'inconclusive'), (True, 'unknown')):
+            with self.subTest(outcome=outcome):
+                row.update(justified=justified, outcome=outcome)
+                self.assertEqual('NEEDS_REVIEW', self.evaluate()['verdict'])
+                for resolution in ('equivalent_test', 'changed_criterion'):
+                    row['resolution'] = dict(kind=resolution, evidence=['verified:replacement'])
+                    self.assertTrue(self.evaluate()['ready'])
+                    row['resolution']['evidence'] = []
+                    with self.assertRaisesRegex(PEER_MODULE.InvalidRecord, 'resolution evidence'):
+                        self.evaluate()
+                    del row['resolution']
+
+    def test_confirmed_regression_and_other_gaps_preserve_priority(self):
+        self.ctx.update(boundary_changed=True, test_changes=[
+            dict(id='T', justified=False, outcome='regression', finding='F1', evidence=['old assertion red']),
+            dict(id='U', justified=False, outcome='inconclusive', evidence=['setup failed'])])
+        self.rec['findings'].append(self.change)
+        result = self.evaluate()
+        self.assertEqual('REQUEST_CHANGES', result['verdict'])
+        self.assertEqual(['missing_specialist', 'other'], result['run_status']['causes'])
+        self.assertEqual('APPROVE', result['reviewer_verdict'])
+        self.rec['findings'].clear()
+        with self.assertRaisesRegex(PEER_MODULE.InvalidRecord, 'regression needs'):
+            self.evaluate()
+
+    def test_bound_local_and_reviewer_disagreement(self):
+        self.rec.update(profile='general', skill=identity(name='code-review-expert2'),
+                        claimed_verdict='APPROVE')
+        self.args.update(expected_profile='general')
+        for key in ('expected_skill_version', 'expected_skill_fingerprint', 'expected_model_family'):
+            with self.subTest(key=key), self.assertRaisesRegex(PEER_MODULE.InvalidRecord, 'identity'):
+                self.evaluate(**{key: None})
+        self.rec['claimed_verdict'] = 'REQUEST_CHANGES'
+        result = self.evaluate()
+        self.assertEqual('REQUEST_CHANGES', result['reviewer_verdict'])
+        self.assertEqual('APPROVE', result['difference']['verdict'])
+        self.assertTrue(result['ready'])
+        for key in ('difference', 'full_assurance', 'ready'):
+            self.rec[key] = 'APPROVE'
+            with self.assertRaisesRegex(PEER_MODULE.InvalidRecord, 'computed'):
+                self.evaluate()
+            del self.rec[key]
+
+    def test_delta_excludes_only_authorized_non_delta_coverage(self):
+        self.delta()
+        scoped(self.rec)
+        self.args.update(changed_files=TWO_FILES)
+        result = self.evaluate()
+        self.assertEqual('APPROVE', result['verdict'])
+        self.assertTrue(result['ready'])
+        self.assertEqual(1, result['last_full_round'])
+        for name, base, verdict, files in (
+                ('full_assurance', BASE, 'NEEDS_REVIEW', TWO_FILES),
+                ('difference', PRIOR, 'APPROVE', DELTA['delta_files'])):
+            self.assertEqual((base, HEAD, '2.7.0', 'full', sorted(files), verdict),
+                             tuple(result[name][k] for k in ('base', 'head', 'version', 'scope', 'files', 'verdict')))
+        self.rec['coverage']['delta_files'] = TWO_FILES
+        self.assertFalse(self.evaluate(delta_files=TWO_FILES)['ready'])
+
+    def test_delta_comparison_and_prior_blocker_closure(self):
+        self.delta()
+        for changes in ({'comparison': 'invalid'}, {'comparison': 'unknown'}, {'base': PRIOR}):
+            with self.subTest(changes=changes):
+                history = self.ctx['previous'] | changes
+                result = self.evaluate(review_context=self.ctx | {'previous': history})
+                self.assertEqual('NEEDS_REVIEW', result['verdict'])
+        self.rec['findings'][0].update(status='open', defect=False)
+        self.assertEqual('REQUEST_CHANGES', self.evaluate()['verdict'])
+        self.rec['findings'][0].update(status='rejected-with-evidence')
+        self.assertTrue(self.evaluate()['ready'])
+        self.ctx['previous']['blockers'] = ['check:lost']
+        self.assertFalse(self.evaluate()['ready'])
+        self.ctx['previous']['blockers'] = ['check:tests', 'requirement:R1']
+        self.assertTrue(self.evaluate()['ready'])
+
+    def test_security_failure_still_blocks_without_independent_confirmation(self):
+        self.ctx['boundary_changed'] = True
+        self.rec['checks'].append(dict(self.rec['checks'][0], id='security-diff', status='failed',
+                                       attribution='introduced', independent=False, patch_digest=None))
+        result = self.evaluate()
+        self.assertEqual(['check:security-diff'], result['blockers'])
+        self.assertEqual(['missing_specialist'], result['run_status']['causes'])
+        self.rec['checks'][1]['independent'] = True
+        self.assertEqual([], self.evaluate()['run_status']['causes'])
+
+    def test_narrow_approval_cannot_relax_an_open_blocker(self):
+        self.delta()
+        scoped(self.rec)
+        self.args.update(changed_files=TWO_FILES)
+        self.rec['findings'][0].update(status='open', non_blocking=relief(), security_boundary=False)
+        result = self.evaluate()
+        self.assertEqual([], result['non_blocking']['immaterial'])
+        for name in ('difference', 'full_assurance'):
+            self.assertEqual('REQUEST_CHANGES', result[name]['verdict'])
+        self.assertFalse(result['ready'])
+        self.rec['findings'][0].update(status='fixed-and-verified')
+        self.assertTrue(self.evaluate()['ready'])
+        self.rec['checks'][0].update(status='unavailable', cause='scope_limit', authority='brief')
+        self.assertFalse(self.evaluate()['ready'])
+
+    def test_local_cli_binds_patch_and_returns_difference_status(self):
+        self.rec.update(profile='general', skill=identity(name='code-review-expert2'))
+        digest = 'd' * 64
+        self.rec['subject']['patch_digest'] = self.ctx['patch_digest'] = digest
+        trusted = ['--expected-skill-version', '2.7.0', '--expected-skill-fingerprint', 'e' * 64,
+                   '--expected-model-family', 'claude']
+        self.assertFalse(self.run_cli(2, 'dirty-input digest', script=SCRIPT, extra=trusted)['ready'])
+        trusted.extend(['--expected-patch-digest', digest])
+        self.assertTrue(self.run_cli(0, script=SCRIPT, extra=trusted)['ready'])
+        self.ctx['boundary_changed'] = True
+        self.assertFalse(self.run_cli(1, script=SCRIPT, extra=trusted)['ready'])
+
+    def test_first_pass_and_unknown_history(self):
+        self.assertEqual(1, self.evaluate()['last_full_round'])
+        self.ctx['previous'] = 'unknown'
+        self.rec['round'] = None
+        self.assertFalse(self.evaluate()['ready'])
 
 
 if __name__ == '__main__':

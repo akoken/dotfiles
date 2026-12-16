@@ -2,7 +2,7 @@
 name: code-review-expert2
 description: "Review a diff, branch, commit range, or PR using verified findings, explicit coverage, risk-based re-review, and an incomplete-review verdict. Use for general code reviews; use pr-review2 for AURA merge-readiness or pre-PR self-review."
 metadata:
-  version: "2.12.0"
+  version: "2.13.0"
   derived-from: code-review-expert
 ---
 
@@ -91,6 +91,9 @@ not applicable. Re-review may narrow that surface under the protocol, not silent
   Tie proposals to demonstrated defects or requirements; optional refactoring is separate.
 - **Tests:** assess whether assertions would catch the changed behavior breaking; inspect
   existing and new coverage, error/boundary cases, weakened tests, and introduced flakiness.
+  An unjustified weakening or inconclusive old assertion leaves a material gap until
+  verified equivalent coverage or a changed criterion resolves it. Link an executed
+  assertion proving an unintended regression to its blocker.
   Use focused tests or E2E evidence appropriate to the change, not a full suite by default.
   For changed decision logic, related tests or a required run, apply the pinned-runner precheck and bounded
   [mutation-testing stage](references/mutation-testing.md) after normal tests pass. State
@@ -116,15 +119,15 @@ error/fallback paths, type invariants, affected comments and test resilience. In
 into the normal pass; do not launch an agent or a full-file reread for every lens.
 
 Always perform the baseline security pass in [security routing](references/security-routing.md).
-For a changed trust boundary, use its focused specialist handoff and explicit completion
-state. An independent required security check remains unresolved until current evidence is
-available; a normal code review or green mutation score cannot stand in for it.
+A change in actual boundary behavior requires independent specialist evidence for this
+revision. An unrelated edit in the same file does not. Neither a normal review nor a
+green mutation score can replace a required security check.
 
 ## Severity, completeness, and verdict
 
 | Severity | Meaning |
 |---|---|
-| Critical | Reachable serious correctness/security/data-loss defect, risky breaking contract, or serious required-gate regression |
+| Critical | A reachable failure with severe consequences such as data loss, crossing an authorization boundary or making a supported core workflow unusable. A failed command alone does not establish this impact. |
 | Minor | Lower-impact reachable defect, demonstrated test weakness, stale reference, or incomplete migration |
 | Style | Optional preference or cosmetic cleanup; only when requested |
 
@@ -152,8 +155,13 @@ input invalidates affected conclusions and may require INCOMPLETE.
 
 ## Evidence record and requirements
 
-Capture the independent schema 3 review context, including prior findings and the two
-stage decisions. Pass --min-schema 3 and --review-context with the trusted input file.
+Every approval, including local work, needs a bound schema 4 record. Pass --min-schema 4,
+--review-context and the trusted skill version, fingerprint and reviewer model family.
+Report the computed full_assurance and difference verdicts with their bases, revisions,
+versions and scopes, last_full_round and the separate reviewer_verdict. Use difference
+for readiness and delivery. The table above applies to each reviewed scope. A qualified
+delta can pass with authorized omissions outside it while full assurance stays incomplete.
+An invalid comparison or open blocker prevents approval in either scope.
 Use [review record](references/review-record.md) for a real review: map each explicit
 acceptance criterion to implementation and verification evidence against its exact text,
 record unresolved items, accept an author-recorded run under the record's rule without

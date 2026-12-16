@@ -16,8 +16,7 @@ DIGEST = re.compile(r'[0-9a-f]{64}\Z')
 VERSION = re.compile(r'[0-9]+\.[0-9]+\.[0-9]+\Z')
 PACKAGE_PARTS = ('SKILL.md', 'references', 'scripts')
 PRESENCE = ('yes', 'no', 'unknown')
-SCHEMAS = (1, 2, 3)
-MIN_SCHEMA = {'general': 1, 'aura-peer': 3, 'aura-self': 3}
+SCHEMAS = (1, 2, 3, 4)
 UNKNOWN = 'unknown'
 RUN_STATES = ('complete', 'incomplete')
 # Why a run lacks full-PR assurance. scope_limit is the only deliberate, approved cause.
@@ -343,6 +342,85 @@ def validate_relief(finding, context, prior_ids):
                 'follow-up needs the author-disclosed issue URL')
 
 
+def check_test_changes(context, blockers, incomplete):
+    for row in object_list(context, 'test_changes'):
+        references(row['evidence'], 'test change evidence')
+        justified = boolean(row['justified'], 'test change justification')
+        outcome = row['outcome']
+        require(outcome in ('passed', 'intended', 'regression', 'inconclusive', UNKNOWN),
+                'old assertion outcome')
+        if outcome == 'regression':
+            require(text(row.get('finding')) and 'finding:' + row['finding'] in blockers
+                    and 'resolution' not in row, 'test regression needs a blocking finding')
+        elif 'resolution' in row:
+            resolution = row['resolution']
+            require(resolution['kind'] in ('equivalent_test', 'changed_criterion'), 'test resolution')
+            references(resolution['evidence'], 'test resolution evidence')
+        elif not justified or outcome in ('inconclusive', UNKNOWN):
+            incomplete('unresolved test change: ' + row['id'], 'tests:' + row['id'],
+                       'other', None, row['evidence'])
+
+
+def check_history(record, previous, blockers, passed_checks, criteria, incomplete):
+    """Carry tool blockers across reclassification until their own evidence closes them."""
+    if previous is None:
+        return None
+    if previous == UNKNOWN:
+        incomplete('unknown review history', 'history', UNKNOWN, None, ['prior review unavailable'])
+        return None
+    last = previous['last_full_round']
+    require(last is None or type(last) is int and 1 <= last <= previous['round'], 'last full round')
+    if record['coverage']['mode'] == 'delta':
+        require(previous['comparison'] in ('valid', 'invalid', UNKNOWN), 'delta comparison')
+        if (last is None or previous['base'] != record['subject']['base']
+                or previous['comparison'] != 'valid'):
+            incomplete('invalid delta comparison', 'history', UNKNOWN, None,
+                       ['full baseline, unchanged base and valid comparison required'])
+    findings = {item['id']: item['status'] for item in record['findings']}
+    references(previous['blockers'], 'previous blockers', required=False)
+    for ref in previous['blockers']:
+        kind, _, key = ref.partition(':')
+        if kind == 'finding':
+            require(key in previous['findings'], 'prior blocker outside finding inventory')
+            closed = findings[key] in ('fixed-and-verified', 'rejected-with-evidence')
+        elif kind == 'check' and text(key):
+            closed = key in passed_checks
+        elif kind == 'requirement' and text(key):
+            closed = criteria.get(key) == 'met'
+        else:
+            require(ref == 'missing-issue-reference', 'unknown prior blocker')
+            closed = record['contract']['state'] == 'resolved'
+        if not closed:
+            blockers.add(ref)
+    return last
+
+
+def decisions(record, result, last, delta):
+    """Only excluded files outside a verified delta can be absent from difference coverage."""
+    coverage = record['coverage']
+    is_delta = coverage['mode'] == 'delta'
+    status = result['run_status']
+    full = result['verdict']
+    if not is_delta and status['state'] == 'complete':
+        last = record['round']
+    files = {item['path'] for item in coverage['files']}
+    subject = result['subject']
+    common = dict(subject, version=result['skill']['version'], scope=record.get('scope', 'full'))
+    result['full_assurance'] = dict(common, files=sorted(files), verdict=full)
+    difference = full
+    if is_delta and full == 'NEEDS_REVIEW' and status['causes'] == ['scope_limit']:
+        allowed = set()
+        for item in coverage['files']:
+            if item['state'] == 'unreviewed' and item['path'] not in delta:
+                allowed.update(('file:' + item['path'], 'gap:' + item['gap']))
+        if all(reason['ref'] in allowed for reason in status['reasons']):
+            difference = 'APPROVE'
+    result['difference'] = dict(common, base=coverage['baseline_head'] if is_delta else subject['base'],
+                                files=sorted(delta if is_delta else files), verdict=difference)
+    result.update(last_full_round=last, reviewer_verdict=record['claimed_verdict'],
+                  verdict=difference, ready=difference == 'APPROVE')
+
+
 def evaluate(record, *, expected_profile, expected_base, expected_head, changed_files, required_checks=(),
              policy_known=False, expected_requirements=None, expected_patch_digest=None, baseline_head=None,
              delta_files=None, expected_skill_version=None, expected_skill_fingerprint=None,
@@ -356,7 +434,8 @@ def evaluate(record, *, expected_profile, expected_base, expected_head, changed_
                 and record['schema_version'] in SCHEMAS, 'unsupported schema')
         # Schema 1 is the legacy shape: it carries no causes, so each reads as unknown.
         current = record['schema_version'] >= 2
-        strict = record['schema_version'] == 3
+        strict = record['schema_version'] >= 3
+        bound = record['schema_version'] == 4
         require(strict or (review_context is None and not {'stages', 'round', 'design'} & record.keys()),
                 'review context requires schema 3')
         if 'timing' in record:
@@ -379,12 +458,18 @@ def evaluate(record, *, expected_profile, expected_base, expected_head, changed_
         profile = record['profile']
         require(expected_profile in ('general', 'aura-peer', 'aura-self')
                 and profile == expected_profile, 'profile differs from trusted review mode')
-        floor = MIN_SCHEMA[expected_profile] if min_schema is None else min_schema
+        floor = SCHEMAS[-1] if min_schema is None else min_schema
         require(type(floor) is int and floor in SCHEMAS, 'minimum schema')
         require(record['schema_version'] >= floor, 'schema %d is below the minimum schema %d'
                 % (record['schema_version'], floor))
         require(isinstance(expected_base, str) and SHA.fullmatch(expected_base)
                 and isinstance(expected_head, str) and SHA.fullmatch(expected_head), 'expected revisions')
+        if bound:
+            require(not {'difference', 'full_assurance', 'ready', 'last_full_round'} & record.keys(),
+                    'computed decisions cannot be supplied')
+            require(None not in (expected_skill_version, expected_skill_fingerprint, expected_model_family)
+                    and skill['name'] == ('code-review-expert2' if profile == 'general' else 'pr-review2'),
+                    'trusted skill and reviewer identity required')
         subject = record['subject']
         require(subject['base'] == expected_base and subject['head'] == expected_head,
                 'stale base/head')
@@ -551,6 +636,10 @@ def evaluate(record, *, expected_profile, expected_base, expected_head, changed_
             require(claimed_identity is None or claimed_identity == identity,
                     'claimed baseline identity inconsistent with recorded identities')
         prior = validate_context(record, review_context, prior_ids) if strict else {}
+        if bound and rereview is not None:
+            require(expected_previous_head is not None, 'trusted previous head required')
+            require(coverage['mode'] != 'delta' or expected_previous_model_family is not None,
+                    'trusted previous model family required for delta')
         presence = {value: [] for value in PRESENCE}
 
         required = list(required_checks)
@@ -558,19 +647,35 @@ def evaluate(record, *, expected_profile, expected_base, expected_head, changed_
                 'required check identities')
         required = set(required)
         checks = object_list(record, 'checks')
+        specialist = bound and boolean(review_context['boundary_changed'], 'boundary change')
+        if specialist:
+            required.add('security-diff')
+        passed_checks = set()
         check_ids = {item['id'] for item in checks}
         for item in sorted(required - check_ids):
-            incomplete('missing required check: ' + item, 'check:' + item, UNKNOWN, None,
+            missing = 'missing_specialist' if specialist and item == 'security-diff' else UNKNOWN
+            incomplete('missing required check: ' + item, 'check:' + item, missing, None,
                        ['validator: required check absent from record'])
         for check in checks:
             is_required = boolean(check['required'], 'check required')
             require(check['id'] not in required or is_required, 'required check downgraded')
-            require(check['head'] == expected_head, 'stale check head')
             require(check['status'] in ('passed', 'failed', 'pending', 'unavailable', 'skipped'), 'check status')
             require(check['attribution'] in ('introduced', 'pre_existing', 'unknown', 'not_applicable'),
                     'check attribution')
             references(check['evidence'], 'check evidence')
             introduced = check['status'] == 'failed' and check['attribution'] == 'introduced'
+            if specialist and check['id'] == 'security-diff':
+                matches = (check.get('head') == expected_head and 'patch_digest' in check
+                           and check['patch_digest'] == expected_patch_digest)
+                if (not matches or check.get('independent') is not True
+                        or check['status'] not in ('passed', 'failed')):
+                    incomplete('independent specialist result unavailable', 'check:security-diff',
+                               'missing_specialist', None, check['evidence'])
+                    if not (matches and introduced):
+                        continue
+            require(check['head'] == expected_head, 'stale check head')
+            if check['status'] == 'passed':
+                passed_checks.add(check['id'])
             open_gate = is_required and check['status'] != 'passed' and not introduced
             value, authority = cause(check, 'check ' + check['id'], open_gate)
             if is_required and introduced:
@@ -728,6 +833,8 @@ def evaluate(record, *, expected_profile, expected_base, expected_head, changed_
                           and item['status'] in ('open', 'deferred-with-rationale')}
             comparisons = review_context['comparisons']
             require(comparisons.keys() <= active_ids, 'comparison without active finding')
+            if bound:
+                require(set(relaxed['fix_surface']) <= comparisons.keys(), 'missing comparison for fix_surface')
             if issue_bound and frozen_requirements:
                 for ids in relaxed.values():
                     require(set(ids) <= comparisons.keys(), 'missing comparison for relaxed finding')
@@ -764,6 +871,15 @@ def evaluate(record, *, expected_profile, expected_base, expected_head, changed_
             linked(criterion, 'unverified requirement: ' + criterion['id'], 'requirement:' + criterion['id'],
                    criterion['state'] == 'unverified', criterion['verification'])
 
+        if bound:
+            if profile == 'aura-self':
+                blockers.update('finding:' + key for key in self_findings)
+            check_test_changes(review_context, blockers, incomplete)
+            last = check_history(record, review_context['previous'], blockers, passed_checks,
+                                 criterion_states, incomplete)
+            for basis, ids in relaxed.items():
+                relaxed[basis] = [key for key in ids if 'finding:' + key not in blockers]
+
         stopped, claimed = UNKNOWN, record.get('claimed_run_status')
         if current or 'stopped' in record:
             require(current, 'schema 2 field in schema 1 record: stopped')
@@ -779,14 +895,19 @@ def evaluate(record, *, expected_profile, expected_base, expected_head, changed_
         # Presence, not value: an explicit null is still a schema 2 field.
         require(current or 'claimed_run_status' not in record,
                 'schema 2 field in schema 1 record: claimed_run_status')
-        require(claimed in RUN_STATES or not current, 'claimed run status')
+        require(claimed in RUN_STATES or not current or (bound and 'claimed_run_status' not in record),
+                'claimed run status')
         status = run_status(explanations, current, claimed, stopped)
         require(claimed is None or claimed == status['state'],
                 'claimed run status inconsistent with evidence')
 
         verdict = ('REQUEST_CHANGES' if blockers or (profile == 'aura-self' and self_findings)
                    else 'NEEDS_REVIEW' if gaps else 'APPROVE')
-        require(record['claimed_verdict'] == verdict, 'claimed verdict inconsistent with evidence')
+        if bound:
+            require(record['claimed_verdict'] in ('APPROVE', 'REQUEST_CHANGES', 'NEEDS_REVIEW'),
+                    'reviewer verdict')
+        else:
+            require(record['claimed_verdict'] == verdict, 'claimed verdict inconsistent with evidence')
         result = {'valid': True, 'verdict': verdict, 'blockers': sorted(blockers),
                   'self_disqualifying': sorted(self_findings) if profile == 'aura-self' else [],
                   'incomplete_reasons': sorted(gaps), 'errors': [],
@@ -831,6 +952,9 @@ def evaluate(record, *, expected_profile, expected_base, expected_head, changed_
                                          expected_previous_model_family)}
             result['new_findings_present_at_previous_head'] = {
                 key: sorted(value) for key, value in presence.items()}
+        result['ready'] = False
+        if bound:
+            decisions(record, result, last, delta)
         return result
     except (KeyError, TypeError, AttributeError) as error:
         raise InvalidRecord('missing or malformed record field') from error
@@ -874,10 +998,10 @@ def main():
                         help='review scope from the trusted invocation; absent means full')
     parser.add_argument('--frozen-requirements',
                         help='issue-bound scope: the first completed round\'s expected-requirements.json')
-    parser.add_argument('--review-context', help='independent schema 3 history, stage plan and scope evidence')
+    parser.add_argument('--review-context', help='independent schema 3 or 4 history, stage plan and scope evidence')
     parser.add_argument('--policy-known', action='store_true')
     parser.add_argument('--min-schema', type=int, choices=SCHEMAS,
-                        help='lowest accepted schema_version; default 3 for aura profiles, 1 for general')
+                        help='lowest accepted schema_version; default 4, lower only for archived records')
     parser.add_argument('--expected-skill-version')
     parser.add_argument('--expected-skill-fingerprint')
     parser.add_argument('--expected-previous-head')
@@ -929,7 +1053,7 @@ def main():
         return 0 if result['verdict'] == 'APPROVE' else 1
     except (InvalidRecord, OSError, ValueError, RecursionError) as error:
         message = str(error) if isinstance(error, InvalidRecord) else 'unreadable JSON input'
-        print(json.dumps({'valid': False, 'verdict': 'NEEDS_REVIEW', 'errors': [message],
+        print(json.dumps({'valid': False, 'ready': False, 'verdict': 'NEEDS_REVIEW', 'errors': [message],
                           'run_status': invalid_run_status(message)}, sort_keys=True))
         return 2
 

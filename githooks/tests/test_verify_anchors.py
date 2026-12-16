@@ -180,7 +180,7 @@ class VerifyAnchorsTests(unittest.TestCase):
                              'files': [{'path': p, 'state': 'reviewed', 'evidence': ['fixture']} for p in CHANGED]})
         artifact.write_text(json.dumps(rec))
         args = [str(artifact), '--expected-head', self.head, '--changed-files', str(files)]
-        result = subprocess.run([sys.executable, '-I', str(VALIDATOR), *args, '--expected-base', self.base,
+        result = subprocess.run([sys.executable, '-I', str(VALIDATOR), *args, '--min-schema', '3', '--expected-base', self.base,
                                  '--expected-profile', 'aura-peer', '--expected-requirements', str(inventory),
                                  '--review-context', str(context), '--policy-known'], capture_output=True, text=True)
         self.assertEqual(1, result.returncode, result.stdout + result.stderr)
@@ -192,6 +192,15 @@ class VerifyAnchorsTests(unittest.TestCase):
                                     capture_output=True, text=True)
             self.assertEqual(expected, result.returncode, result.stdout + result.stderr)
             self.assertEqual(expected == 0, json.loads(result.stdout)['verified'])
+
+    def test_schema_four_keeps_causal_line_checks(self):
+        item = finding(anchors=[dict(VERIFIED, line=1, quote='def offset(page, size):')])
+        rec = dict(self.record(item), schema_version=4)
+        self.assertFalse(MODULE.check(rec, expected_head=self.head, changed_files=CHANGED,
+                                      repo=self.repo)['verified'])
+        item['anchors'] = [VERIFIED]
+        self.assertTrue(MODULE.check(rec, expected_head=self.head, changed_files=CHANGED,
+                                     repo=self.repo)['verified'])
 
     def test_current_change_needs_changed_line_or_causal_caller(self):
         same = {'path': 'src/paging.py', 'line': 1, 'quote': 'def offset(page, size):'}
@@ -566,7 +575,7 @@ class ClosedFindingTests(unittest.TestCase):
         artifact = self.folder / 'review.json'
         artifact.write_text(json.dumps(value))
         validator = subprocess.run(
-            [sys.executable, '-I', str(VALIDATOR), str(artifact), '--expected-profile', 'general',
+            [sys.executable, '-I', str(VALIDATOR), str(artifact), '--min-schema', '2', '--expected-profile', 'general',
              '--expected-base', self.base, '--expected-head', self.head, '--changed-files',
              str(self.changed), '--policy-known', '--expected-previous-head', self.previous],
             capture_output=True, text=True)
