@@ -138,10 +138,13 @@ History and stage fields follow.
   Keep that output. The next review is round 2 and must bind it with --previous-result
   and carry its blockers. Every valid schema 5 result includes history_recovery.
   Its missing list names unmet conditions (disclosure, owner_approval, full_scope).
-  Its open flag is true exactly when the list is nonempty. Ordinary reviews and
+  Once those conditions hold, missing lists full_pass until the recovery round's
+  own run_status.state is complete. A stop, a pending required check or a scope_limit
+  keeps recovery open even if the approved scope was completed.
+  The open flag is true exactly when missing is nonempty. Ordinary reviews and
   completed recoveries have an empty list and open false.
   While open, each follow-up must disclose the loss, supply owner approval for its
-  own revision and run a full pass in full scope. All three must hold together.
+  own revision and complete a full pass in full scope in that same round.
   Bind recovery from this field alone. A schema 5 previous result without it is
   invalid. An invalid delta comparison alone does not start recovery.
   Declaring history unknown again with a pinned result is invalid.

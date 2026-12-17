@@ -2814,6 +2814,49 @@ class PolicyTests(EvidenceFixture):
         self.assertFalse(delta['ready'])
         self.assertEqual(dict(open=True, missing=['full_scope']), delta['history_recovery'])
 
+    def test_interrupted_recovery_cannot_authorize_issue_bound_review(self):
+        followup = copy.deepcopy(self.rec)
+        self.rec.update(round=None, missing_history='Earlier report lost')
+        self.rec['subject']['head'] = self.ctx['head'] = self.rec['checks'][0]['head'] = PRIOR
+        self.ctx.update(previous='unknown', history_approval=dict(self.approval, head=PRIOR))
+        complete = self.evaluate(expected_head=PRIOR)
+        self.rec['stopped'] = dict(cause='quota', evidence=['quota exhausted'])
+        stopped = self.evaluate(expected_head=PRIOR)
+        self.rec['stopped'] = None
+        scoped(self.rec)
+        limited = self.evaluate(expected_head=PRIOR, changed_files=TWO_FILES)
+
+        self.rec = followup
+        self.rec.update(round=2, scope='issue-bound', rereview=delta_record()['rereview'])
+        self.ctx.update(head=HEAD, previous=dict(head=PRIOR, round=1, findings={}))
+        del self.ctx['history_approval']
+        self.args.update(expected_previous_head=PRIOR, expected_scope='issue-bound',
+                         frozen_requirements=EXPECTED_REQUIREMENTS)
+        self.assertTrue(self.evaluate(previous_result=complete)['ready'])
+        for cause, prior in (('quota', stopped), ('scope_limit', limited)):
+            with self.subTest(cause=cause):
+                self.assertEqual([cause], prior['run_status']['causes'])
+                result = self.evaluate(previous_result=prior)
+                self.assertFalse(result['ready'])
+                self.assertTrue(result['history_recovery']['open'])
+                self.assertEqual(dict(open=True, missing=['full_pass']), prior['history_recovery'])
+
+    def test_bound_recovery_stays_open_until_a_complete_full_pass(self):
+        self.rec['checks'][0].update(status='pending', cause='pending')
+        self.assertFalse(self.evaluate()['history_recovery']['open'])
+        self.rec.update(round=None, missing_history='Earlier report lost')
+        self.ctx.update(previous='unknown', history_approval=self.approval)
+        prior = self.evaluate()
+        self.rec.update(round=2, rereview=dict(previous_head=HEAD, prior_finding_ids=[]))
+        self.ctx['previous'] = dict(head=HEAD, round=1, findings={})
+        self.args.update(expected_previous_head=HEAD, previous_result=prior)
+        self.assertEqual(dict(open=True, missing=['full_pass']), self.evaluate()['history_recovery'])
+        self.rec['checks'][0].update(status='passed')
+        del self.rec['checks'][0]['cause']
+        result = self.evaluate()
+        self.assertTrue(result['ready'])
+        self.assertEqual(dict(open=False, missing=[]), result['history_recovery'])
+
     def test_previous_recovery_state_required(self):
         self.delta()
         self.previous.pop('history_recovery', None)

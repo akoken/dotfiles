@@ -443,13 +443,13 @@ def check_history(record, context, previous_result, blockers, passed_checks, cri
     if current and not isinstance(previous, dict):
         require(previous_result is None and not superseded, 'unexpected previous result or superseded blocker')
     if previous is None:
-        return None, []
+        return None, None
     if previous == UNKNOWN:
         if current:
             return None, check_recovery(record, context, incomplete)
         incomplete('unknown review history', 'history', UNKNOWN, None, ['prior review unavailable'])
-        return None, []
-    missing = []
+        return None, None
+    missing = None
     if current:
         previous, recovery = bind_previous(previous, previous_result)
         if recovery:
@@ -1066,6 +1066,10 @@ def evaluate(record, *, expected_profile, expected_base, expected_head, changed_
         result['ready'] = False
         if bound:
             if record['schema_version'] == 5:
+                if missing_recovery is None:
+                    missing_recovery = []
+                elif not missing_recovery and status['state'] != 'complete':
+                    missing_recovery = ['full_pass']
                 result['history_recovery'] = dict(open=bool(missing_recovery), missing=missing_recovery)
             decisions(record, result, last, delta, review_context)
         return result
