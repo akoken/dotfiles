@@ -403,11 +403,34 @@ def bind_previous(previous, result):
     fields = dict(blockers=blockers, last_full_round=last, base=result['subject']['base'])
     require(all(key not in previous or previous[key] == value for key, value in fields.items()),
             'history differs from previous result')
-    reasons = result['run_status']['reasons'] if result['schema_version'] == 5 else []
-    require(isinstance(reasons, list), 'previous result reasons')
-    recovery = any(reason['ref'] == 'history' and reason['cause'] in
-                   ('missing_history_disclosure', 'missing_owner_approval') for reason in reasons)
+    recovery = False
+    if result['schema_version'] == 5:
+        state = result.get('history_recovery')
+        require(isinstance(state, dict), 'missing previous history_recovery')
+        missing = state.get('missing')
+        references(missing, 'previous history_recovery missing', required=False)
+        require(state.get('open') is bool(missing) and (not missing or last is None),
+                'inconsistent previous history_recovery')
+        recovery = state['open']
     return previous | fields, recovery
+
+
+def check_recovery(record, context, incomplete):
+    missing = []
+    if not known_text(record.get('missing_history')):
+        missing.append('disclosure')
+        incomplete('missing history disclosure', 'history', 'missing_history_disclosure', None,
+                   ['disclose the missing review history'])
+    if not owner_approved(context.get('history_approval'), record['subject']):
+        missing.append('owner_approval')
+        incomplete('missing owner approval for this revision', 'history', 'missing_owner_approval', None,
+                   ['record owner, timestamp, head and patch digest'])
+    limited = record.get('scope', 'full') != 'full'
+    if limited or record['coverage']['mode'] != 'full':
+        missing.append('full_scope')
+        if limited:
+            incomplete('full scope required after lost history', 'history', UNKNOWN, None, ['limited scope'])
+    return missing
 
 
 def check_history(record, context, previous_result, blockers, passed_checks, criteria, incomplete,
@@ -420,23 +443,17 @@ def check_history(record, context, previous_result, blockers, passed_checks, cri
     if current and not isinstance(previous, dict):
         require(previous_result is None and not superseded, 'unexpected previous result or superseded blocker')
     if previous is None:
-        return None
-    recovery = previous == UNKNOWN
-    if current and not recovery:
-        previous, recovery = bind_previous(previous, previous_result)
-    if current and recovery:
-        if not known_text(record.get('missing_history')):
-            incomplete('missing history disclosure', 'history', 'missing_history_disclosure', None,
-                       ['disclose the missing review history'])
-        if not owner_approved(context.get('history_approval'), record['subject']):
-            incomplete('missing owner approval for this revision', 'history', 'missing_owner_approval', None,
-                       ['record owner, timestamp, head and patch digest'])
-        if record.get('scope', 'full') != 'full':
-            incomplete('full scope required after lost history', 'history', UNKNOWN, None, ['limited scope'])
-    elif previous == UNKNOWN:
-        incomplete('unknown review history', 'history', UNKNOWN, None, ['prior review unavailable'])
+        return None, []
     if previous == UNKNOWN:
-        return None
+        if current:
+            return None, check_recovery(record, context, incomplete)
+        incomplete('unknown review history', 'history', UNKNOWN, None, ['prior review unavailable'])
+        return None, []
+    missing = []
+    if current:
+        previous, recovery = bind_previous(previous, previous_result)
+        if recovery:
+            missing = check_recovery(record, context, incomplete)
     last = previous['last_full_round']
     require(last is None or type(last) is int and 1 <= last <= previous['round'], 'last full round')
     if record['coverage']['mode'] == 'delta':
@@ -469,7 +486,7 @@ def check_history(record, context, previous_result, blockers, passed_checks, cri
             closed = record['contract']['state'] == 'resolved'
         if not closed:
             blockers.add(ref)
-    return last
+    return last, missing
 
 
 def decisions(record, result, last, delta, context):
@@ -550,8 +567,10 @@ def evaluate(record, *, expected_profile, expected_base, expected_head, changed_
         require(isinstance(expected_base, str) and SHA.fullmatch(expected_base)
                 and isinstance(expected_head, str) and SHA.fullmatch(expected_head), 'expected revisions')
         if bound:
-            require(not {'difference', 'full_assurance', 'ready', 'last_full_round'} & record.keys(),
-                    'computed decisions cannot be supplied')
+            computed = {'difference', 'full_assurance', 'ready', 'last_full_round'}
+            if record['schema_version'] == 5:
+                computed.add('history_recovery')
+            require(not computed & record.keys(), 'computed decisions cannot be supplied')
             require(None not in (expected_skill_version, expected_skill_fingerprint, expected_model_family)
                     and skill['name'] == ('code-review-expert2' if profile == 'general' else 'pr-review2'),
                     'trusted skill and reviewer identity required')
@@ -965,9 +984,9 @@ def evaluate(record, *, expected_profile, expected_base, expected_head, changed_
             if profile == 'aura-self':
                 blockers.update('finding:' + key for key in self_findings)
             check_test_changes(review_context, blockers, incomplete)
-            last = check_history(record, review_context, previous_result, blockers, passed_checks,
-                                 criterion_states, incomplete, required | check_ids,
-                                 expected_requirements.keys() | recorded_ids)
+            last, missing_recovery = check_history(
+                record, review_context, previous_result, blockers, passed_checks, criterion_states,
+                incomplete, required | check_ids, expected_requirements.keys() | recorded_ids)
             for basis, ids in relaxed.items():
                 relaxed[basis] = [key for key in ids if 'finding:' + key not in blockers]
 
@@ -1046,6 +1065,8 @@ def evaluate(record, *, expected_profile, expected_base, expected_head, changed_
                 key: sorted(value) for key, value in presence.items()}
         result['ready'] = False
         if bound:
+            if record['schema_version'] == 5:
+                result['history_recovery'] = dict(open=bool(missing_recovery), missing=missing_recovery)
             decisions(record, result, last, delta, review_context)
         return result
     except (KeyError, TypeError, AttributeError) as error:

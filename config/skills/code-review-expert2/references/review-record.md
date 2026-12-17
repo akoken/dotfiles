@@ -136,9 +136,14 @@ History and stage fields follow.
   of the retained history. A complete full pass sets last_full_round to 1 even on
   REQUEST_CHANGES. An incomplete pass leaves last_full_round null.
   Keep that output. The next review is round 2 and must bind it with --previous-result
-  and carry its blockers. If the result reports missing_history_disclosure or
-  missing_owner_approval for history, each follow-up must repeat the disclosure and
-  supply owner approval for its own revision until both checks pass together.
+  and carry its blockers. Every valid schema 5 result includes history_recovery.
+  Its missing list names unmet conditions (disclosure, owner_approval, full_scope).
+  Its open flag is true exactly when the list is nonempty. Ordinary reviews and
+  completed recoveries have an empty list and open false.
+  While open, each follow-up must disclose the loss, supply owner approval for its
+  own revision and run a full pass in full scope. All three must hold together.
+  Bind recovery from this field alone. A schema 5 previous result without it is
+  invalid. An invalid delta comparison alone does not start recovery.
   Declaring history unknown again with a pinned result is invalid.
   The caller must supply any retained result since the tool has no history
   outside the supplied inputs.
@@ -358,7 +363,8 @@ coverage separately. Changes in delta_files must be reviewed now, never marked b
 ## Computed decisions in schema 5
 
 The reviewer supplies only claimed_verdict, retained separately as reviewer_verdict
-even on disagreement. Never supply full_assurance, difference, last_full_round or ready.
+even on disagreement. Never supply full_assurance, difference, last_full_round,
+history_recovery or ready.
 The tool emits each decision with verdict, base, head, patch_digest, skill version,
 scope and files. Full assurance covers the target against its trusted base, including
 qualified reuse. The difference covers the same range on a full pass and the exact

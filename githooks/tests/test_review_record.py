@@ -2698,7 +2698,8 @@ class PolicyTests(EvidenceFixture):
         self.ctx['previous'] = dict(head=PRIOR, round=1, findings={'F0': None}, comparison='valid')
         self.previous = dict(valid=True, subject=dict(base=BASE, head=PRIOR, patch_digest=None),
                              schema_version=5, round=1, blockers=['finding:F0'], last_full_round=1,
-                             verdict='REQUEST_CHANGES', run_status=dict(reasons=[]))
+                             verdict='REQUEST_CHANGES', run_status=dict(reasons=[]),
+                             history_recovery=dict(open=False, missing=[]))
         self.args['previous_result'] = self.previous
         self.args.update(expected_previous_head=PRIOR, expected_previous_model_family='claude', **DELTA)
 
@@ -2777,6 +2778,65 @@ class PolicyTests(EvidenceFixture):
         self.ctx.update(previous='unknown', history_approval=self.approval)
         result = self.evaluate(expected_scope='issue-bound', frozen_requirements=EXPECTED_REQUIREMENTS)
         self.assertFalse(result['ready'])
+
+    def test_limited_recovery_carries_into_both_scopes(self):
+        self.rec.update(round=None, scope='issue-bound', missing_history='Report lost')
+        self.rec['subject']['head'] = self.ctx['head'] = self.rec['checks'][0]['head'] = PRIOR
+        self.ctx.update(previous='unknown', history_approval=dict(self.approval, head=PRIOR))
+        limited = dict(expected_scope='issue-bound', frozen_requirements=EXPECTED_REQUIREMENTS)
+        prior = self.evaluate(expected_head=PRIOR, **limited)
+        self.assertFalse(prior['ready'])
+        self.assertEqual(['unknown'], prior['run_status']['causes'])
+
+        self.rec.update(round=2, rereview=delta_record()['rereview'])
+        self.rec['subject']['head'] = self.ctx['head'] = self.rec['checks'][0]['head'] = HEAD
+        del self.rec['missing_history'], self.ctx['history_approval']
+        self.ctx['previous'] = dict(head=PRIOR, round=1, findings={}, comparison='valid')
+        self.args.update(previous_result=prior, expected_previous_head=PRIOR)
+        for scope in ('issue-bound', 'full'):
+            with self.subTest(scope=scope):
+                self.rec['scope'] = scope
+                result = self.evaluate(**(limited if scope == 'issue-bound' else {}))
+                self.assertFalse(result['ready'])
+                missing = ['disclosure', 'owner_approval']
+                if scope == 'issue-bound':
+                    missing.append('full_scope')
+                self.assertEqual(dict(open=True, missing=missing), result.get('history_recovery'))
+
+        self.assertEqual(dict(open=True, missing=['full_scope']), prior.get('history_recovery'))
+        self.rec['missing_history'] = 'Report lost'
+        self.ctx['history_approval'] = self.approval
+        resolved = self.evaluate()
+        self.assertTrue(resolved['ready'])
+        self.assertEqual(dict(open=False, missing=[]), resolved['history_recovery'])
+        self.rec['coverage'].update(mode='delta', **DELTA)
+        delta = self.evaluate(expected_previous_model_family='claude', **DELTA)
+        self.assertFalse(delta['ready'])
+        self.assertEqual(dict(open=True, missing=['full_scope']), delta['history_recovery'])
+
+    def test_previous_recovery_state_required(self):
+        self.delta()
+        self.previous.pop('history_recovery', None)
+        with self.assertRaisesRegex(PEER_MODULE.InvalidRecord, 'history_recovery'):
+            self.evaluate()
+        for state in (None, {}, dict(open=True, missing=[]), dict(open=False, missing=['full_scope']),
+                      dict(open=0, missing=[]), dict(open=True, missing='disclosure')):
+            with self.subTest(state=state), self.assertRaisesRegex(PEER_MODULE.InvalidRecord, 'history_recovery'):
+                self.evaluate(previous_result=self.previous | dict(history_recovery=state))
+
+    def test_invalid_delta_does_not_start_recovery(self):
+        self.delta()
+        self.ctx['previous']['comparison'] = 'invalid'
+        invalid = self.evaluate()
+        self.assertEqual('NEEDS_REVIEW', invalid['verdict'])
+        self.assertEqual('history', invalid['run_status']['reasons'][0]['ref'])
+        as_full_pass(self.rec)
+        self.rec.update(round=3, rereview=dict(previous_head=HEAD, prior_finding_ids=['F0']))
+        self.ctx['previous'] = dict(head=HEAD, round=2, findings={'F0': None})
+        result = self.evaluate(expected_previous_head=HEAD, previous_result=invalid, baseline_head=None,
+                               delta_files=None, expected_previous_model_family=None)
+        self.assertTrue(result['ready'])
+        self.assertEqual(dict(open=False, missing=[]), invalid.get('history_recovery'))
 
     def test_previous_result_cannot_lose_its_only_blocker(self):
         self.delta()
@@ -3077,7 +3137,7 @@ class PolicyTests(EvidenceFixture):
         self.assertEqual('REQUEST_CHANGES', result['reviewer_verdict'])
         self.assertEqual('APPROVE', result['difference']['verdict'])
         self.assertFalse(result['ready'])
-        for key in ('difference', 'full_assurance', 'ready'):
+        for key in ('difference', 'full_assurance', 'ready', 'history_recovery'):
             self.rec[key] = 'APPROVE'
             with self.assertRaisesRegex(PEER_MODULE.InvalidRecord, 'computed'):
                 self.evaluate()
