@@ -136,8 +136,11 @@ History and stage fields follow.
   of the retained history. A complete full pass sets last_full_round to 1 even on
   REQUEST_CHANGES. An incomplete pass leaves last_full_round null.
   Keep that output. The next review is round 2 and must bind it with --previous-result
-  and carry its blockers. Declaring history unknown again with a pinned result is
-  invalid. The caller must supply any retained result since the tool has no history
+  and carry its blockers. If the result reports missing_history_disclosure or
+  missing_owner_approval for history, each follow-up must repeat the disclosure and
+  supply owner approval for its own revision until both checks pass together.
+  Declaring history unknown again with a pinned result is invalid.
+  The caller must supply any retained result since the tool has no history
   outside the supplied inputs.
 - Otherwise use an object with head, positive integer round and findings,
   a cumulative map of every prior ID to its verified class or null. Include closed IDs.

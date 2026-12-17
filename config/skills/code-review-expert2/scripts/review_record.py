@@ -403,7 +403,11 @@ def bind_previous(previous, result):
     fields = dict(blockers=blockers, last_full_round=last, base=result['subject']['base'])
     require(all(key not in previous or previous[key] == value for key, value in fields.items()),
             'history differs from previous result')
-    return previous | fields
+    reasons = result['run_status']['reasons'] if result['schema_version'] == 5 else []
+    require(isinstance(reasons, list), 'previous result reasons')
+    recovery = any(reason['ref'] == 'history' and reason['cause'] in
+                   ('missing_history_disclosure', 'missing_owner_approval') for reason in reasons)
+    return previous | fields, recovery
 
 
 def check_history(record, context, previous_result, blockers, passed_checks, criteria, incomplete,
@@ -417,7 +421,10 @@ def check_history(record, context, previous_result, blockers, passed_checks, cri
         require(previous_result is None and not superseded, 'unexpected previous result or superseded blocker')
     if previous is None:
         return None
-    if previous == UNKNOWN and current:
+    recovery = previous == UNKNOWN
+    if current and not recovery:
+        previous, recovery = bind_previous(previous, previous_result)
+    if current and recovery:
         if not known_text(record.get('missing_history')):
             incomplete('missing history disclosure', 'history', 'missing_history_disclosure', None,
                        ['disclose the missing review history'])
@@ -426,12 +433,10 @@ def check_history(record, context, previous_result, blockers, passed_checks, cri
                        ['record owner, timestamp, head and patch digest'])
         if record.get('scope', 'full') != 'full':
             incomplete('full scope required after lost history', 'history', UNKNOWN, None, ['limited scope'])
-        return None
-    if previous == UNKNOWN:
+    elif previous == UNKNOWN:
         incomplete('unknown review history', 'history', UNKNOWN, None, ['prior review unavailable'])
+    if previous == UNKNOWN:
         return None
-    if current:
-        previous = bind_previous(previous, previous_result)
     last = previous['last_full_round']
     require(last is None or type(last) is int and 1 <= last <= previous['round'], 'last full round')
     if record['coverage']['mode'] == 'delta':

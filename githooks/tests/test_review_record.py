@@ -2698,7 +2698,7 @@ class PolicyTests(EvidenceFixture):
         self.ctx['previous'] = dict(head=PRIOR, round=1, findings={'F0': None}, comparison='valid')
         self.previous = dict(valid=True, subject=dict(base=BASE, head=PRIOR, patch_digest=None),
                              schema_version=5, round=1, blockers=['finding:F0'], last_full_round=1,
-                             verdict='REQUEST_CHANGES')
+                             verdict='REQUEST_CHANGES', run_status=dict(reasons=[]))
         self.args['previous_result'] = self.previous
         self.args.update(expected_previous_head=PRIOR, expected_previous_model_family='claude', **DELTA)
 
@@ -2740,6 +2740,37 @@ class PolicyTests(EvidenceFixture):
                 result = self.run_cli(0, extra=trusted)
                 self.assertTrue(result['ready'])
                 self.assertEqual(2 if mode == 'full' else 1, result['last_full_round'])
+
+    def test_incomplete_recovery_requires_current_disclosure_and_approval(self):
+        self.rec.update(round=None, missing_history='Prior report lost')
+        self.ctx['previous'] = 'unknown'
+        missing_owner = self.evaluate()
+        del self.rec['missing_history']
+        self.ctx['history_approval'] = self.approval
+        missing_disclosure = self.evaluate()
+        del self.ctx['history_approval']
+        missing_both = self.evaluate()
+
+        self.rec.update(round=2, rereview=dict(previous_head=HEAD, prior_finding_ids=[]))
+        self.rec['subject']['head'] = self.ctx['head'] = self.rec['checks'][0]['head'] = PRIOR
+        self.ctx['previous'] = dict(head=HEAD, round=1, findings={})
+        self.args.update(expected_head=PRIOR, expected_previous_head=HEAD)
+        for prior in (missing_owner, missing_disclosure, missing_both):
+            with self.subTest(causes=prior['run_status']['causes']):
+                result = self.evaluate(previous_result=prior)
+                self.assertFalse(result['ready'])
+                self.assertEqual(['missing_history_disclosure', 'missing_owner_approval'],
+                                 result['run_status']['causes'])
+                self.assertIsNone(result['last_full_round'])
+
+        self.rec.update(round=3, rereview=dict(previous_head=PRIOR, prior_finding_ids=[]))
+        self.ctx.update(previous=dict(head=PRIOR, round=2, findings={}), history_approval=self.approval)
+        self.args.update(expected_previous_head=PRIOR, previous_result=result)
+        self.assertFalse(self.evaluate()['ready'])
+        self.rec['missing_history'] = 'Prior report lost'
+        self.assertEqual(['missing_owner_approval'], self.evaluate()['run_status']['causes'])
+        self.ctx['history_approval'] = dict(self.approval, head=PRIOR)
+        self.assertTrue(self.evaluate()['ready'])
 
     def test_lost_history_needs_full_scope(self):
         self.rec.update(round=None, scope='issue-bound', missing_history='Report lost')
@@ -3137,6 +3168,7 @@ class PolicyTests(EvidenceFixture):
         self.ctx['previous'] = 'unknown'
         self.rec['round'] = None
         self.assertFalse(self.evaluate()['ready'])
+        self.assertIsNone(PEER_MODULE.evaluate(dict(self.rec, schema_version=4), min_schema=4, **self.args)['round'])
 
 
 if __name__ == '__main__':
