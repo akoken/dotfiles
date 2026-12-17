@@ -132,6 +132,13 @@ History and stage fields follow.
   as missing_history and disclose it in the report. Only with explicit owner approval
   to proceed despite that loss, set context.history_approval from the decision with
   owner, when (ISO 8601 timestamp with offset), head and patch_digest.
+  Schema 5 keeps the input round null and numbers the recovery result as round 1
+  of the retained history. A complete full pass sets last_full_round to 1 even on
+  REQUEST_CHANGES. An incomplete pass leaves last_full_round null.
+  Keep that output. The next review is round 2 and must bind it with --previous-result
+  and carry its blockers. Declaring history unknown again with a pinned result is
+  invalid. The caller must supply any retained result since the tool has no history
+  outside the supplied inputs.
 - Otherwise use an object with head, positive integer round and findings,
   a cumulative map of every prior ID to its verified class or null. Include closed IDs.
   Preserve class labels, including prior classes established from verified earlier evidence.

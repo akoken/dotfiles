@@ -474,7 +474,7 @@ def decisions(record, result, last, delta, context):
     status = result['run_status']
     full = result['verdict']
     if not is_delta and status['state'] == 'complete':
-        last = record['round']
+        last = result['round']
     files = {item['path'] for item in coverage['files']}
     subject = result['subject']
     common = dict(subject, version=result['skill']['version'], scope=record.get('scope', 'full'))
@@ -1005,7 +1005,8 @@ def evaluate(record, *, expected_profile, expected_base, expected_head, changed_
                   'run_status': status, 'schema_version': record['schema_version'],
                   'subject': {key: subject[key] for key in ('base', 'head', 'patch_digest')}}
         if strict:
-            result['round'] = record['round']
+            recovery = record['schema_version'] == 5 and review_context['previous'] == UNKNOWN
+            result['round'] = 1 if recovery else record['round']
             result['recurring_classes'] = validate_design(record, prior)
             result['stages'] = record['stages']
             another_cycle = boolean(review_context.get('another_cycle', False), 'another_cycle')

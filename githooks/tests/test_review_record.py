@@ -2702,6 +2702,45 @@ class PolicyTests(EvidenceFixture):
         self.args['previous_result'] = self.previous
         self.args.update(expected_previous_head=PRIOR, expected_previous_model_family='claude', **DELTA)
 
+    def test_recovery_result_carries_blocker_into_full_and_delta(self):
+        self.rec.update(round=None, missing_history='Prior report lost', findings=[self.change])
+        self.rec['subject']['head'] = self.ctx['head'] = self.rec['checks'][0]['head'] = PRIOR
+        self.ctx.update(previous='unknown', history_approval=dict(self.approval, head=PRIOR))
+        incomplete = self.evaluate(expected_head=PRIOR, policy_known=False)
+        self.assertIsNone(incomplete['last_full_round'])
+        recovered = self.evaluate(expected_head=PRIOR)
+        self.assertEqual('REQUEST_CHANGES', recovered['verdict'])
+        self.assertEqual(['finding:F1'], recovered['blockers'])
+        with self.subTest(case='complete recovery'):
+            self.assertEqual((1, 1), (recovered['round'], recovered['last_full_round']))
+
+        self.rec['subject']['head'] = self.ctx['head'] = self.rec['checks'][0]['head'] = HEAD
+        self.rec['findings'] = []
+        self.ctx['history_approval'] = self.approval
+        trusted = ['--expected-skill-version', '2.7.0', '--expected-skill-fingerprint', 'e' * 64,
+                   '--expected-model-family', 'claude', '--previous-result', self.write('prior.json', recovered)]
+        self.run_cli(2, 'unexpected previous result', extra=trusted)
+
+        del self.ctx['history_approval'], self.rec['missing_history']
+        self.ctx['previous'] = dict(head=PRIOR, round=1, findings={'F1': None}, comparison='valid')
+        self.rec.update(round=2, rereview=delta_record(prior_finding_ids=['F1'])['rereview'])
+        trusted.extend(['--expected-previous-head', PRIOR, '--expected-previous-model-family', 'claude'])
+        self.run_cli(2, 'prior finding missing', extra=trusted)
+        for mode in ('full', 'delta'):
+            with self.subTest(mode=mode):
+                if mode == 'delta':
+                    self.rec['coverage'].update(mode=mode, **DELTA)
+                    trusted.extend(['--baseline-head', PRIOR, '--delta-files',
+                                    self.write('delta.json', DELTA['delta_files'])])
+                self.rec['findings'] = [dict(self.change, defect=False)]
+                result = self.run_cli(1, extra=trusted)
+                self.assertFalse(result['ready'])
+                self.assertEqual(['finding:F1'], result['blockers'])
+                self.rec['findings'] = [dict(self.change, status='fixed-and-verified')]
+                result = self.run_cli(0, extra=trusted)
+                self.assertTrue(result['ready'])
+                self.assertEqual(2 if mode == 'full' else 1, result['last_full_round'])
+
     def test_lost_history_needs_full_scope(self):
         self.rec.update(round=None, scope='issue-bound', missing_history='Report lost')
         self.ctx.update(previous='unknown', history_approval=self.approval)
