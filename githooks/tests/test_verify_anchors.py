@@ -193,14 +193,15 @@ class VerifyAnchorsTests(unittest.TestCase):
             self.assertEqual(expected, result.returncode, result.stdout + result.stderr)
             self.assertEqual(expected == 0, json.loads(result.stdout)['verified'])
 
-    def test_schema_four_keeps_causal_line_checks(self):
-        item = finding(anchors=[dict(VERIFIED, line=1, quote='def offset(page, size):')])
-        rec = dict(self.record(item), schema_version=4)
-        self.assertFalse(MODULE.check(rec, expected_head=self.head, changed_files=CHANGED,
-                                      repo=self.repo)['verified'])
-        item['anchors'] = [VERIFIED]
-        self.assertTrue(MODULE.check(rec, expected_head=self.head, changed_files=CHANGED,
-                                     repo=self.repo)['verified'])
+    def test_bound_schemas_keep_causal_line_checks(self):
+        for version in (4, 5):
+            item = finding(anchors=[dict(VERIFIED, line=1, quote='def offset(page, size):')])
+            rec = dict(self.record(item), schema_version=version)
+            self.assertFalse(MODULE.check(rec, expected_head=self.head, changed_files=CHANGED,
+                                          repo=self.repo)['verified'])
+            item['anchors'] = [VERIFIED]
+            self.assertTrue(MODULE.check(rec, expected_head=self.head, changed_files=CHANGED,
+                                         repo=self.repo)['verified'])
 
     def test_current_change_needs_changed_line_or_causal_caller(self):
         same = {'path': 'src/paging.py', 'line': 1, 'quote': 'def offset(page, size):'}

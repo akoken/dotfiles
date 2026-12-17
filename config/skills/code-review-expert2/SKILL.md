@@ -2,7 +2,7 @@
 name: code-review-expert2
 description: "Review a diff, branch, commit range, or PR using verified findings, explicit coverage, risk-based re-review, and an incomplete-review verdict. Use for general code reviews; use pr-review2 for AURA merge-readiness or pre-PR self-review."
 metadata:
-  version: "2.13.0"
+  version: "2.14.0"
   derived-from: code-review-expert
 ---
 
@@ -155,12 +155,13 @@ input invalidates affected conclusions and may require INCOMPLETE.
 
 ## Evidence record and requirements
 
-Every approval, including local work, needs a bound schema 4 record. Pass --min-schema 4,
+Every approval, including local work, needs a bound schema 5 record. Pass --min-schema 5,
 --review-context and the trusted skill version, fingerprint and reviewer model family.
 Report the computed full_assurance and difference verdicts with their bases, revisions,
-versions and scopes, last_full_round and the separate reviewer_verdict. Use difference
-for readiness and delivery. The table above applies to each reviewed scope. A qualified
-delta can pass with authorized omissions outside it while full assurance stays incomplete.
+versions and scopes, last_full_round, reviewer_verdict and disagreement. Require ready
+true for delivery. Pass --previous-result on re-review. The table above applies to each
+reviewed scope. A qualified delta can pass with authorized omissions outside it while
+full assurance stays incomplete.
 An invalid comparison or open blocker prevents approval in either scope.
 Use [review record](references/review-record.md) for a real review: map each explicit
 acceptance criterion to implementation and verification evidence against its exact text,

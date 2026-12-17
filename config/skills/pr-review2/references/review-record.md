@@ -53,14 +53,16 @@ For bug fixes capture red/green evidence under the review protocol. Evidence ref
 point to actual command output, source locations, reports or authorized requirements.
 No score, row count, JSON field or validator output proves that those observations are true.
 
-## Schema 4 inputs
+## Schema 5 inputs
 
-All profiles default to --min-schema 4. Use --review-context context.json. Every
+All profiles default to --min-schema 5. Use --review-context context.json. Every
 approval, including local work, needs the record and trusted identity arguments below.
-To inspect an archive, set --min-schema to its own version. Schema 3 retains its
+To inspect an archive, set --min-schema to its own version. Schema 4 uses its original
+context with previous.blockers and previous.last_full_round on re-review, plus
+previous.base for delta. It takes no --previous-result. Schema 3 retains its
 independent context without the additions below. Schemas 1 and 2 take no context.
 Historical verdicts and exit codes remain readable with ready false. Never use them for
-new delivery or relabel an archive as schema 4.
+new delivery or relabel an archive as schema 5.
 
 Build context.json independently of review.json. Bind it to the trusted base, head and
 patch_digest (null on clean input). Capture history from the verified prior report, planned
@@ -82,12 +84,17 @@ Never copy these answers out of the proposed verdict. A minimal first-pass examp
 }
 ```
 
-Schema 4 adds these independent inputs to the schema 3 plan.
+Use these independent inputs for schema 5. For each decision or specialist result
+below, copy head and patch_digest (null on clean input) from the verified source.
+Both must match this review. A blank or "unknown" value cannot establish a disclosure,
+owner, authority or resolution.
 
 - boundary_changed is a required boolean based on changed behavior. True requires
   a named security-diff check even if omitted from --require-check. Supply required
   true, independent true, the reviewed head, matching patch_digest (null for clean),
   passed or failed status, attribution and evidence from the independent specialist.
+  Set context.specialist to an object with head, patch_digest and model_family
+  from the specialist run. The family must be known and different from the reviewer's.
   A missing, stale, non-independent or unfinished result leaves missing_specialist.
   Use unavailable with that cause when the pass cannot run. A current failure follows
   ordinary gate attribution. Verify who did the work and its scope outside the tool.
@@ -100,23 +107,50 @@ Schema 4 adds these independent inputs to the schema 3 plan.
   evidence references verifying the same protection or the authorized criterion change.
   An executed assertion proving unintended regression instead requires finding, the
   ID of its blocking finding. Record independent unresolved checks separately.
-- On re-review extend previous with blockers from the prior tool result and
-  last_full_round (positive round through the prior round, or null if unavailable).
-  Include self disqualifications as finding IDs prefixed with finding:. A finding must
-  be fixed-and-verified or rejected-with-evidence, a check passed, a requirement met
-  and a missing issue resolved to clear those respective blockers. For delta also
-  include previous.base and previous.comparison (valid, invalid or unknown) from the
-  protocol's base, ancestry, contract and coverage checks. Invalid or unknown history
-  prevents approval. Use a full pass if the old comparison is invalid.
+- On re-review pass --previous-result pointing to the pinned prior validator's JSON
+  output (schema 3 through 5). Verify its provenance before use. The tool checks the
+  prior head and round and reads blockers, base and last_full_round from that output.
+  Omit those fields from previous or match them exactly. A schema 3 result contributes
+  self disqualifications as finding blockers and has a null last_full_round.
+  A null last_full_round rules out delta approval. For delta set previous.comparison
+  to valid, invalid or unknown from the protocol's ancestry, contract and coverage
+  checks. An invalid comparison or changed base requires a full pass.
+- Clear a prior finding as fixed-and-verified or rejected-with-evidence, pass a failed
+  check, meet a requirement or resolve the missing issue. For a withdrawn criterion or
+  retired check only, context.superseded maps its exact prior blocker (such as
+  "check:old") to an object with authority and nonempty evidence references from
+  the approved withdrawal. It must be absent from both current inventories and record.
 - Require a merge-base comparison for each active fix_surface finding in every scope.
   A regression means supported behavior lost in ordinary use with a demonstrated user
   consequence. Keep it blocking. The previous head establishes timing only.
 
-Both schemas use the following context and record fields.
+History and stage fields follow.
 
 - previous is null only for a known first pass (record round 1). If no baseline can be
-  established, use "unknown", round null, no rereview, full coverage and disclose the
-  missing history. Otherwise use an object with head, positive integer round and findings,
+  established, use "unknown", round null and no rereview. A delta is invalid.
+  For readiness perform a full pass in full scope, state what was lost in review.json
+  as missing_history and disclose it in the report. Only with explicit owner approval
+  to proceed despite that loss, set context.history_approval from the decision with
+  owner, when (ISO 8601 timestamp with offset), head and patch_digest.
+  Schema 5 keeps the input round null and numbers the recovery result as round 1
+  of the retained history. A complete full pass sets last_full_round to 1 even on
+  REQUEST_CHANGES. An incomplete pass leaves last_full_round null.
+  Keep that output. The next review is round 2 and must bind it with --previous-result
+  and carry its blockers. Every valid schema 5 result includes history_recovery.
+  Its missing list names unmet conditions (disclosure, owner_approval, full_scope).
+  Once those conditions hold, missing lists full_pass until the recovery round's
+  own run_status.state is complete. A stop, a pending required check or a scope_limit
+  keeps recovery open even if the approved scope was completed.
+  The open flag is true exactly when missing is nonempty. Ordinary reviews and
+  completed recoveries have an empty list and open false.
+  While open, each follow-up must disclose the loss, supply owner approval for its
+  own revision and complete a full pass in full scope in that same round.
+  Bind recovery from this field alone. A schema 5 previous result without it is
+  invalid. An invalid delta comparison alone does not start recovery.
+  Declaring history unknown again with a pinned result is invalid.
+  The caller must supply any retained result since the tool has no history
+  outside the supplied inputs.
+- Otherwise use an object with head, positive integer round and findings,
   a cumulative map of every prior ID to its verified class or null. Include closed IDs.
   Preserve class labels, including prior classes established from verified earlier evidence.
   For each re-review pass --expected-previous-head too. The validator matches previous
@@ -154,7 +188,7 @@ Both schemas use the following context and record fields.
 
 ## Record fields
 
-Use schema_version 4 and profile general, aura-peer or aura-self. Schema 1 is the legacy
+Use schema_version 5 and profile general, aura-peer or aura-self. Schema 1 is the legacy
 shape without causes. Treat unavailable legacy information as unknown. The record contains:
 
 - skill: the identity of the skill that ran: name, version (its SKILL.md metadata.version,
@@ -167,12 +201,12 @@ shape without causes. Treat unavailable legacy information as unknown. The recor
   a line). On a clean tree it equals `find SKILL.md references scripts -type f | LC_ALL=C
   sort | xargs shasum -a 256 | shasum -a 256`; the bundled scripts write no bytecode into
   the package, so a review run keeps that equality. Write the same three values in the report
-  header. Schemas 2 through 4 require it. A schema 1 record without skill (or with null) stays valid
+  header. Schemas 2 through 5 require it. A schema 1 record without skill (or with null) stays valid
   and reads as identity unknown, never as the current version.
 - reviewer: who ran the review, as host (the runner, for example the agent CLI) and
   model_family, a lowercase vendor family label such as claude or gpt, never a model
   version or size. Use one label per family; another spelling reads as another family.
-  Write both in the report header next to the skill identity. Required in schema 4, optional in schemas 2 and 3,
+  Write both in the report header next to the skill identity. Required in schemas 4 and 5, optional in schemas 2 and 3,
   absent from schema 1. An absent or null identity reads unknown, which rules out a delta re-review.
   A placeholder family (unknown, none, null, unset, unspecified, missing, na, n-a, tbd or
   other) names no family: it reads as a missing identity, so two placeholders never match,
@@ -242,7 +276,7 @@ shape without causes. Treat unavailable legacy information as unknown. The recor
   rejected-with-evidence) may carry an earlier commit: when its fix moved or removed the
   quoted line, keep the original quote and set commit to the head it was reported at.
   Optional class (nonempty string) names a recurring defect class; instances then lists
-  every verified instance. Give both or neither. Schemas 3 and 4 require unique object anchors
+  every verified instance. Give both or neither. Schemas 3 through 5 require unique object anchors
   with path, line and quote for every instance. Earlier records used path:line strings.
   Optional non_blocking, schema 2 or later and profile aura-peer only, records why a Minor finding
   that the introduced-defect branch alone would block does not block under that skill's
@@ -321,7 +355,7 @@ shape without causes. Treat unavailable legacy information as unknown. The recor
   An approved scope limit is not a stop; it never uses this field.
 - claimed_verdict: APPROVE, REQUEST_CHANGES or NEEDS_REVIEW, calculated by the reviewer.
 - claimed_run_status: complete or incomplete, calculated by the reviewer under the run
-  status rule below. Optional in schema 4 and checked if supplied.
+  status rule below. Optional in schemas 4 and 5 and checked if supplied.
 - timing: optional observational object described below; never a verdict input.
 
 Paths are repository-relative with forward slashes. Evidence arrays contain nonempty
@@ -329,10 +363,11 @@ references, not invented output. In delta mode baseline states require prior rep
 evidence at the independently pinned baseline SHA; report current/delta and reused
 coverage separately. Changes in delta_files must be reviewed now, never marked baseline.
 
-## Computed decisions in schema 4
+## Computed decisions in schema 5
 
 The reviewer supplies only claimed_verdict, retained separately as reviewer_verdict
-even on disagreement. Never supply full_assurance, difference, last_full_round or ready.
+even on disagreement. Never supply full_assurance, difference, last_full_round,
+history_recovery or ready.
 The tool emits each decision with verdict, base, head, patch_digest, skill version,
 scope and files. Full assurance covers the target against its trusted base, including
 qualified reuse. The difference covers the same range on a full pass and the exact
@@ -344,8 +379,14 @@ Open blockers yield REQUEST_CHANGES on both axes even with gaps. Otherwise gaps 
 NEEDS_REVIEW, except that a qualified delta can approve the difference when the only
 omissions are authorized scope_limit files outside the delta. Required gates, affected
 dimensions and prior blockers remain in scope. Never approve an invalid comparison.
-The top-level verdict and CLI outcome follow difference. Only valid true and ready true
-(difference APPROVE) at the still-current revision qualify for readiness or delivery.
+The top-level verdict follows difference. Compare reviewer_verdict to difference in
+increasing order of concern (APPROVE, NEEDS_REVIEW, REQUEST_CHANGES). A stricter
+reviewer verdict sets disagreement to unresolved and ready to false. Once resolved,
+supply context.disagreement_resolution with head, patch_digest and nonempty evidence
+references from the resolution record. This sets disagreement to resolved without
+changing either tool verdict. Otherwise an equal or less concerned reviewer has no
+effect and disagreement is null. Require valid true and ready true for delivery at the
+still-current revision. Readiness requires difference APPROVE and no unresolved disagreement.
 Retain the inputs and output, verify evidence and complete the anchor step below.
 
 ## Run status and causes
@@ -360,7 +401,7 @@ gap, an unreviewed file, a false dimensions_complete or context_complete, an unr
 contract, an unverified requirement, an open required check, a required check absent from
 the record, an unresolved required-check policy, an empty changed-file set, a verified
 defect of unresolved origin, a schema 1 Critical peer residual without its maintainer
-decision, unresolved comparison, missing specialist, unresolved test change or a stopped run. Each source becomes one run_status reason with its cause, authority and evidence; a
+decision, unresolved comparison, missing specialist, unresolved test change, unresolved history or a stopped run. Each source becomes one run_status reason with its cause, authority and evidence; a
 linked source takes the cause and evidence of its gap. A schema 2 or later record that leaves any
 record-side source without its cause or gap link, links to a missing or non-material gap,
 or claims a run status other than the computed one, is invalid. Causes:
@@ -370,6 +411,8 @@ or claims a run status other than the computed one, is invalid. Causes:
 - tool_failure: a tool, fetch, API error or timeout; not a platform refusal.
 - environment: a missing dependency, fixture, host, sandbox or credential.
 - missing_specialist: a required specialist pass or agent was not available.
+- missing_history_disclosure and missing_owner_approval identify missing recovery
+  evidence. The validator computes these causes.
 - pending: the evidence exists but is not available yet, such as a running CI check or a
   human gate still waiting.
 - scope_limit: an approved scope narrower than the full PR excluded it, leaving a changed
@@ -453,9 +496,9 @@ plan. A check identity is any nonempty text, slashes included (a CI check name s
 `CI / lint`), and each appears once. Requiredness and completeness of that list must be resolved outside the artifact;
 do not trust the record to define its own policy. Pass --policy-known only after that step.
 An unknown required-check policy produces NEEDS_REVIEW. A record below the trusted minimum
-schema is invalid. Use --min-schema 4 for current runs in all profiles.
+schema is invalid. Use --min-schema 5 for current runs in all profiles.
 
-To bind schema 4 to the intended skill, always pass --expected-skill-version and --expected-skill-fingerprint taken
+To bind schema 5 to the intended skill, always pass --expected-skill-version and --expected-skill-fingerprint taken
 from a trusted source, such as the pinned release commit hashed with a script copy outside
 the installed package; a package's own script cannot vouch for that package. Pass
 --expected-model-family from the trusted invocation that ran the review. On a re-review
@@ -468,10 +511,10 @@ self-reported, and the previous head is verified only through the delta baseline
 output says which (previous_head_verified, reviewer_identity, baseline_identity.verified).
 
 The tool reads JSON and emits a decision; it never runs commands from records or reads
-evidence targets. Its exit codes are 0 for a consistent positive review, 1 for a consistent
-negative/incomplete review, and 2 for invalid/stale/inconsistent input. An invalid record
+evidence targets. In schema 5 it exits 0 for ready, 1 for valid but not ready and 2 for
+invalid, stale or inconsistent input. An invalid record
 never authorizes approval. Schemas 1 through 3 reject a conflicting reviewer verdict.
-Schema 4 reports disagreement without replacing either computed verdict.
+Schema 4 retains both tool verdicts and the reviewer verdict separately.
 
 The validator checks identity, coverage accounting, requirement states, finding lifecycle,
 required check outcomes, verdict and run-status consistency. Its output states the
@@ -526,7 +569,7 @@ content from the head commit through git, never from the working tree, and check
    findings are exempt: a fix that restores a file to its base state removes it from the
    diff, and their quotes stay checked at their own commit under check 1.
 
-In schemas 3 and 4 verify every listed class instance independently. A change-origin code finding
+In schemas 3 through 5 verify every listed class instance independently. A change-origin code finding
 needs an actual added or modified line in the merge-base diff. Include a changed caller
 alongside unchanged evidence when it causes the regression. For a deleted line in a
 surviving file, keep a head quote for context and add removed to the finding with the head
