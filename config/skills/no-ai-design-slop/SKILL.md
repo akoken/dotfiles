@@ -34,7 +34,7 @@ For every applicable design task:
 
 For a narrow edit, do not widen the task into a site audit. Fix the requested surface and avoid introducing new slop. For a full page, redesign, anti-slop pass, or detailed review, read [ARTICLE.md](ARTICLE.md) and use the relevant catalog sections.
 
-If the user asks only for a formal review, use the separate `audit-ai-design-slop` workflow and do not edit the artifact.
+If the user asks only for a formal review, report the findings and do not edit the artifact.
 
 ## Design Principles
 
