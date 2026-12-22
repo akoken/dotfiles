@@ -71,16 +71,6 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"/usr/bin/env\" node \"$HOME/.claude/hooks/caveman-activate.js\"",
-            "timeout": 5,
-            "statusMessage": "Loading caveman mode..."
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
             "command": "\"$HOME/bin/agent-env-tripwire\"",
             "timeout": 10
           }
@@ -135,18 +125,6 @@
           }
         ]
       }
-    ],
-    "UserPromptSubmit": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"/usr/bin/env\" node \"$HOME/.claude/hooks/caveman-mode-tracker.js\"",
-            "timeout": 5,
-            "statusMessage": "Tracking caveman mode..."
-          }
-        ]
-      }
     ]
   },
   "workflowKeywordTriggerEnabled": false,
@@ -155,7 +133,7 @@
     "command": "bash \"$HOME/.claude/statusline-command.sh\""
   },
   "enabledPlugins": {
-    "caveman@caveman": true,
+    "caveman@caveman": false,
     "rust-analyzer-lsp@claude-plugins-official": true,
     "spinner@akoken-mods": true,
     "typescript-lsp@claude-plugins-official": true,
