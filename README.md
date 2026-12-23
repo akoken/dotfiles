@@ -125,7 +125,7 @@ dotfiles/
 
 | Command      | Description |
 |--------------|-------------|
-| `backup`     | Back up every real file or directory that `link` or `copy` would write over (each tracked entry, not whole agent homes, so sessions and transcripts stay out) to a new `~/dotfiles-backup/<timestamp>/` per run (the directory is reserved atomically before the first copy, so a run that meets a taken name, even a concurrent one, uses `<timestamp>-1`, `-2`, ...) |
+| `backup`     | Back up every real file or directory that `link` or `copy` would write over (each tracked entry, not whole agent homes, so sessions and transcripts stay out) to a new `~/dotfiles-backup/<timestamp>.<random>/` per run (`mktemp -d` creates the directory before the first copy, so runs in the same second, even concurrent ones, each get their own) |
 | `clean`      | Remove symlinks created by `link` (including `~/.zshenv` and `~/bin`) |
 | `link`       | Create symlinks from `config/` → `~/.config/`, `bin/` → `~/bin`, `config/git/.gitconfig`, `config/git/.gitignore` and `config/AGENTS.md` → `~/`, and tracked `config/{claude,codex,copilot}` entries → `~/.claude`, `~/.codex`, `~/.copilot` (refuses, without touching anything, when a real file or an old-layout symlink is in the way) |
 | `copy`       | Copy configs instead of symlinking (useful for containers); skill links inside agent entries are copied as the skill content they point to, and `DOTFILES` stays unset there, since a copied `~/.zshenv` resolves into no dotfiles tree |

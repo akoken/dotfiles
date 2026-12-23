@@ -659,7 +659,7 @@ managed_targets() {
 
 backup() {
   title "Backing up existing dotfiles"
-  local base="$HOME/dotfiles-backup" stamp dir="" n=1 target rel count=0
+  local base="$HOME/dotfiles-backup" stamp dir="" target rel count=0
   stamp="$(date +%Y%m%d-%H%M%S)"
 
   while IFS= read -r -d '' target; do
@@ -671,16 +671,12 @@ backup() {
     *) rel="root$target" ;;
     esac
     if [ -z "$dir" ]; then
-      dir="$base/$stamp"
+      dir="$base/$stamp.XXXXXX"
       if ((DRY_RUN)); then
-        info "[dry-run] mkdir $dir (a free name is reserved at run time)"
+        info "[dry-run] mktemp -d $dir (the XXXXXX suffix is chosen at run time)"
       else
         mkdir -p "$base"
-        while ! mkdir "$dir" 2>/dev/null; do
-          [ -e "$dir" ] || [ -L "$dir" ] || error "cannot create backup directory $dir"
-          dir="$base/$stamp-$n"
-          n=$((n + 1))
-        done
+        dir="$(mktemp -d "$dir")" || error "cannot create a backup directory under $base"
       fi
     fi
     echo "backing up $target"
@@ -1110,7 +1106,7 @@ usage() {
 Usage: $(basename "$0") [--dry-run] [--non-interactive] <command>
 
 Commands:
-  backup           Back up every real file or dir link/copy would write over to ~/dotfiles-backup/<timestamp>/
+  backup           Back up every real file or dir link/copy would write over to ~/dotfiles-backup/<timestamp>.<random>/
   clean            Remove symlinks created by link
   link             Create symlinks from config/ -> \$XDG_CONFIG_HOME, bin/ -> ~/bin, and
                    tracked config/{claude,codex,copilot} entries -> ~/.claude, ~/.codex, ~/.copilot
