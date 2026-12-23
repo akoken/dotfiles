@@ -443,15 +443,79 @@ test_backup() {
   pass "backup copies only the $expected managed entries into a new timestamped dir per run"
 }
 
+same_second_backup_fixture() {
+  local base="$1"
+  mkdir -p "$base/home" "$base/bin"
+  printf 'machine\n' >"$base/home/.gitconfig"
+  printf 'machine\n' >"$base/home/.zshenv"
+  printf '#!/bin/sh\necho 20261212-101010\n' >"$base/bin/date"
+  chmod +x "$base/bin/date"
+}
+
+assert_two_backup_dirs() {
+  local home="$1" what="$2" names name
+  names="$(find "$home/dotfiles-backup" -mindepth 1 -maxdepth 1 -exec basename {} \; | sort | tr '\n' ' ')"
+  [ "$(printf '%s' "$names" | wc -w | tr -d ' ')" = 2 ] || fail "$what must reserve two dirs; found: $names"
+  for name in $names; do
+    case "$name" in
+    20261212-101010.??????) ;;
+    *) fail "$what must name each dir 20261212-101010.<suffix>; found: $names" ;;
+    esac
+    [ -d "$home/dotfiles-backup/$name" ] || fail "$name is not a directory"
+    cmp -s "$home/.gitconfig" "$home/dotfiles-backup/$name/.gitconfig" || fail "$name lacks a full copy of ~/.gitconfig"
+    cmp -s "$home/.zshenv" "$home/dotfiles-backup/$name/.zshenv" || fail "$name lacks a full copy of ~/.zshenv"
+  done
+}
+
+test_backup_reservation() {
+  local base="$work/backup-reserve" home bin run
+  home="$base/home"
+  bin="$base/bin"
+  same_second_backup_fixture "$base"
+  cat >"$bin/mkdir" <<EOF
+#!/bin/sh
+for arg in "\$@"; do last="\$arg"; done
+case " \$* " in
+*" -p "*) ;;
+*) [ ! -d "\$last" ] || exit 0 ;;
+esac
+exec "$real_mkdir" "\$@"
+EOF
+  chmod +x "$bin/mkdir"
+  for run in first second; do
+    run_install "$home" "$bin:$base_path" "$no_brew_prefix" "$bash_bin" "$fake/install.sh" backup >"$base/$run.log" 2>&1 ||
+      { show_log "$base/$run.log"; fail "$run backup exited non-zero when mkdir reports success for an existing dir"; }
+  done
+  assert_two_backup_dirs "$home" "two backups in the same second, with a mkdir that reports success for an existing dir,"
+  pass "a backup reserves its own dir even when mkdir reports success for an existing dir"
+}
+
+test_backup_no_dir() {
+  local base="$work/backup-no-dir" home bin log rc
+  home="$base/home"
+  bin="$base/bin"
+  log="$base/backup.log"
+  same_second_backup_fixture "$base"
+  printf '#!/bin/sh\necho "mktemp: stand-in failure" >&2\nexit 1\n' >"$bin/mktemp"
+  chmod +x "$bin/mktemp"
+  set +e
+  run_install "$home" "$bin:$base_path" "$no_brew_prefix" "$bash_bin" "$fake/install.sh" backup >"$log" 2>&1
+  rc=$?
+  set -e
+  [ "$rc" = 1 ] || { show_log "$log"; fail "backup exited $rc when its dir could not be created; expected 1"; }
+  grep -q 'cannot create a backup directory under' "$log" ||
+    { show_log "$log"; fail "backup did not report that its dir could not be created"; }
+  [ -z "$(find "$home/dotfiles-backup" -mindepth 1)" ] || fail "backup copied entries although no dir was reserved"
+  pass "backup stops with an error when its dir cannot be created"
+}
+
 test_backup_concurrent() {
-  local base="$work/backup-race" home bin sync id rc_a rc_b pid_a pid_b dirs d
+  local base="$work/backup-race" home bin sync id rc_a rc_b pid_a pid_b
   home="$base/home"
   bin="$base/bin"
   sync="$base/sync"
-  mkdir -p "$home" "$bin" "$sync"
-  printf 'machine\n' >"$home/.gitconfig"
-  printf 'machine\n' >"$home/.zshenv"
-  printf '#!/bin/sh\necho 20261212-101010\n' >"$bin/date"
+  same_second_backup_fixture "$base"
+  mkdir -p "$sync"
   cat >"$bin/mkdir" <<EOF
 #!/bin/sh
 if [ ! -e "$sync/\$SYNC_ID" ]; then
@@ -465,7 +529,7 @@ if [ ! -e "$sync/\$SYNC_ID" ]; then
 fi
 exec "$real_mkdir" "\$@"
 EOF
-  chmod +x "$bin/date" "$bin/mkdir"
+  chmod +x "$bin/mkdir"
   for id in a b; do
     run_install "$home" "$bin:$base_path" "$no_brew_prefix" SYNC_ID="$id" "$bash_bin" "$fake/install.sh" backup >"$base/$id.log" 2>&1 &
     eval "pid_$id=\$!"
@@ -479,13 +543,7 @@ EOF
   [ ! -e "$base/barrier-timeout" ] || fail "the two backups never met at their first mkdir; the race was not exercised"
   [ "$rc_a" = 0 ] && [ "$rc_b" = 0 ] ||
     { show_log "$base/a.log"; show_log "$base/b.log"; fail "concurrent backups exited $rc_a and $rc_b"; }
-  dirs="$(find "$home/dotfiles-backup" -mindepth 1 -maxdepth 1 -exec basename {} \; | sort | tr '\n' ' ')"
-  [ "$dirs" = "20261212-101010 20261212-101010-1 " ] ||
-    fail "two concurrent backups in the same second must reserve two dirs; found: $dirs"
-  for d in 20261212-101010 20261212-101010-1; do
-    cmp -s "$home/.gitconfig" "$home/dotfiles-backup/$d/.gitconfig" || fail "$d lacks a full copy of ~/.gitconfig"
-    cmp -s "$home/.zshenv" "$home/dotfiles-backup/$d/.zshenv" || fail "$d lacks a full copy of ~/.zshenv"
-  done
+  assert_two_backup_dirs "$home" "two concurrent backups in the same second"
   pass "two concurrent backups in the same second each reserve their own dir"
 }
 
@@ -518,7 +576,7 @@ test_usage() {
 }
 
 failed=""
-for case in test_refused_start test_usage test_copy_skills test_shell test_homebrew test_git test_backup test_backup_concurrent; do
+for case in test_refused_start test_usage test_copy_skills test_shell test_homebrew test_git test_backup test_backup_reservation test_backup_no_dir test_backup_concurrent; do
   set +e
   (
     set -e
@@ -543,6 +601,8 @@ required_passes=(
   "homebrew stops with an error when brew is still missing after the installer"
   "git writes identity and credential helper"
   "backup copies only the"
+  "a backup reserves its own dir even when mkdir reports success for an existing dir"
+  "backup stops with an error when its dir cannot be created"
   "two concurrent backups in the same second each reserve their own dir"
 )
 missing=""
