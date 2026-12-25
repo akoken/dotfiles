@@ -88,6 +88,8 @@ jobs:
           persist-credentials: false
       - name: No install/build hook, no duplicate hook, no OTEL entry while telemetry is off
         run: bash tests/claude-settings-hooks.sh
+      - name: Check the compact session summary and on-demand tools
+        run: bash tests/agent-session-context.sh
 
   zshenv-dotfiles:
     name: zshenv DOTFILES after copy and link (${{ matrix.os }})

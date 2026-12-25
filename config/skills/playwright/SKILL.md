@@ -143,5 +143,5 @@ Open only what you need:
 - Prefer explicit commands over `eval` and `run-code` unless needed.
 - When you do not have a fresh snapshot, use placeholder refs like `eX` and say why; do not bypass refs with `run-code`.
 - Use `--headed` when a visual check will help.
-- When capturing artifacts in this repo, use `output/playwright/` and avoid introducing new top-level artifact folders.
+- Save captured artifacts in the project's existing output folder, or in `output/playwright/` if it has none, and avoid introducing new top-level artifact folders.
 - Default to CLI commands and workflows, not Playwright test specs.

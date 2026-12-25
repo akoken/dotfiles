@@ -14,8 +14,10 @@ Personal dotfiles for my macOS development environment.
 - [Repository Structure](#repository-structure)
 - [Install Script](#install-script)
 - [Codex Configuration](#codex-configuration)
+- [Blender](#blender)
 - [Agent Keys](#agent-keys)
 - [Agent Secret Hygiene (partial)](#agent-secret-hygiene-partial)
+- [Session startup context](#session-startup-context)
 - [Agent Config Guard (worker sessions)](#agent-config-guard-worker-sessions)
 - [ZSH Configuration](#zsh-configuration)
 - [Neovim](#neovim)
@@ -172,6 +174,49 @@ hook-trust entries Codex writes back into the live file); run
 copy anything Codex wrote back into `config.local.toml` first, or `codex-sync`
 will drop it. Codex's own state (auth, sessions, sqlite, plugin caches) lives
 next to those links in `~/.codex` and never inside the repo.
+
+## Blender
+
+`./install.sh skills` links [scripting-blender-scenes](config/skills/scripting-blender-scenes/SOURCE.md)
+for building and checking scenes and [blender-skill](config/skills/blender-skill/SOURCE.md)
+for processing existing assets. Both work offline without MCP.
+
+### Optional Blender Lab MCP on macOS
+
+Close Blender before setup. Use Blender 5.1 or later in Applications, Python 3.13,
+uv and linked dotfiles. On an existing machine, preserve any live Codex changes
+before syncing, or copy only the `[mcp_servers.blender]` section from
+`config/codex/config.toml` into `~/.codex/config.toml`. From the checkout run
+`python3.13 -I mcp/blender/install.py`. Repeat after changing Blender's versioned
+preferences directory. The installer is separate from the general `mcp` and
+`all` commands.
+
+The installer checks both clients are configured off, verifies the
+[Blender Lab 1.0.3 release](https://projects.blender.org/lab/blender_mcp/releases/tag/v1.0.3)
+archives, installs an isolated Python environment under
+`~/.local/share/agent-mcp/blender/` and registers the local Claude Code plugin.
+The add-on is loaded with Auto Start off and the bridge bound to loopback
+when started. Setup leaves Blender's online access setting unchanged.
+The agent can execute arbitrary Python. Use only with trusted inputs in an
+environment without sensitive data, as described in the
+[Blender Lab security warning](https://www.blender.org/lab/mcp-server/).
+
+Choose one command to opt in for a single session. Normal launches stay off.
+
+```sh
+codex -c mcp_servers.blender.enabled=true
+claude --settings '{"enabledPlugins":{"blender-lab@skills-dir":true}}'
+```
+
+The server can inspect files using Blender in the background. For the active
+scene, Blender requires **Preferences > System > Network > Allow Online Access**.
+Under **Preferences > Add-ons > MCP**, choose **Start MCP Bridge Server**.
+Keep Auto Start off. Choose **Stop MCP Server** after the session. Closing
+the client alone does not stop the bridge.
+
+Check the defaults with `codex mcp get blender --json` and
+`claude plugin list --json | jq '.[] | select(.id == "blender-lab@skills-dir")'`.
+Both should show `"enabled": false`.
 
 ## Agent Keys
 
@@ -637,6 +682,25 @@ What this does **not** solve:
   2.1.319 it forces the permission mode to `default` (bypass is ignored), and
   it cannot remove keys that shell startup files export again.
 
+## Session startup context
+
+Claude Code runs `"$HOME/bin/agent-session-context" claude` once per
+`SessionStart`. It names the installed GitHub and browser tools without
+running them. Run `gh-axi` or `chrome-devtools-axi` for a live view.
+
+The optional Codex equivalent is `"$HOME/bin/agent-session-context" codex`.
+In the user-managed `$CODEX_HOME/hooks.json`, replace the standalone
+`lavish-axi` command in its existing SessionStart slot with that command,
+then review it in `/hooks`. The installer leaves this file alone.
+
+Both variants read the local Lavish session count from
+`$LAVISH_AXI_STATE_DIR/state.json` (default `~/.lavish-axi/state.json`)
+with `jq`. Only non-ended sessions with pending prompts count. The summary
+omits paths, URLs and prompt text. It never polls or acknowledges feedback.
+If the state file is missing or unreadable, startup continues silently.
+Run `lavish-axi` for full guidance and session details. A package hook
+reinstall can add a standalone dashboard back alongside this summary.
+
 ## Agent Config Guard (worker sessions)
 
 `bin/agent-config-guard` is a Claude Code PreToolUse hook on the file tools
@@ -662,7 +726,7 @@ What it refuses in a worker session:
   `AGENTS.md`, rules, skills, agents), `~/AGENTS.md`, `~/CLAUDE.md`, shell
   rc files, LaunchAgents, firstmate's per-task guard files, and the hook
   executables `config/claude/settings.json` runs (`agent-config-guard`,
-  `agent-env-guard`, `agent-env-tripwire`). Each path is checked against
+  `agent-env-guard`, `agent-env-tripwire`, `agent-session-context`). Each path is checked against
   `HOME` and `FM_HOME` both as written and with symlinks resolved. Class paths are compared case-insensitively, because the default
   macOS file system treats `.Claude/Settings.json` as the same file. Copies
   under temporary directories and inside the task's own data directory are
@@ -815,6 +879,7 @@ Custom scripts in `bin/` are symlinked to `~/bin` and available on `$PATH`:
 | Script               | Description |
 |----------------------|-------------|
 | `agent-keys.list`    | The managed agent key names (data, not a script), see [Agent Keys](#managed-key-names) |
+| `agent-session-context` | Compact Claude and Codex [session startup context](#session-startup-context) |
 | `agent-env-tripwire` | Claude Code `SessionStart` hook: warn, by name only, about credential-like variables in the session, see [Agent Keys](#session-environment-tripwire) |
 | `brew-why`           | List installed packages and their dependents |
 | `context7-config-check` | Check agent configs for a static Context7 key (`install.sh doctor`), see [Agent Keys](#agent-keys) |

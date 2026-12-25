@@ -1,0 +1,15 @@
+{
+  "name": "blender-lab",
+  "version": "1.0.3",
+  "description": "Connect to the local Blender Lab MCP server over stdio.",
+  "author": { "name": "dotfiles" },
+  "homepage": "https://www.blender.org/lab/mcp-server/",
+  "license": "MIT",
+  "network": { "hosts": ["127.0.0.1"] },
+  "mcpServers": {
+    "blender": {
+      "command": "/bin/sh",
+      "args": ["-c", "exec \"$HOME/bin/blender-mcp\""]
+    }
+  }
+}

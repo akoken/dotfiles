@@ -453,6 +453,9 @@ claude_link() {
 }
 
 claude_clean() {
+  if [ -L "$claude_skills_dir/blender-lab" ]; then
+    remove_if_linked_to "$claude_skills_dir/blender-lab" "$DOTFILES/mcp/blender/blender-lab"
+  fi
   clean_agent_entries "$claude_home" "$claude_source_dir"
   claude_skills_clean
 }

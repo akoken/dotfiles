@@ -53,6 +53,12 @@ args = [
 command = "sh"
 startup_timeout_sec = 20
 
+[mcp_servers.blender]
+command = "/bin/sh"
+args = ["-c", 'exec "$HOME/bin/blender-mcp"']
+enabled = false
+startup_timeout_sec = 20
+
 [mcp_servers.cua_repl]
 command = "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT"
 enabled = false

@@ -71,16 +71,6 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"/usr/bin/env\" node \"$HOME/.claude/hooks/caveman-activate.js\"",
-            "timeout": 5,
-            "statusMessage": "Loading caveman mode..."
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
             "command": "\"$HOME/bin/agent-env-tripwire\"",
             "timeout": 10
           }
@@ -101,27 +91,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "gh-axi",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "matcher": "",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "chrome-devtools-axi",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "matcher": "",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "lavish-axi",
+            "command": "\"$HOME/bin/agent-session-context\" claude",
             "timeout": 10
           }
         ]
@@ -135,18 +105,6 @@
           }
         ]
       }
-    ],
-    "UserPromptSubmit": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"/usr/bin/env\" node \"$HOME/.claude/hooks/caveman-mode-tracker.js\"",
-            "timeout": 5,
-            "statusMessage": "Tracking caveman mode..."
-          }
-        ]
-      }
     ]
   },
   "workflowKeywordTriggerEnabled": false,
@@ -155,7 +113,8 @@
     "command": "bash \"$HOME/.claude/statusline-command.sh\""
   },
   "enabledPlugins": {
-    "caveman@caveman": true,
+    "blender-lab@skills-dir": false,
+    "caveman@caveman": false,
     "rust-analyzer-lsp@claude-plugins-official": true,
     "spinner@akoken-mods": true,
     "typescript-lsp@claude-plugins-official": true,
@@ -182,6 +141,9 @@
       "effortLevel": "medium"
     },
     "claude-fable-5-1": {
+      "effortLevel": "high"
+    },
+    "claude-fable-5-2": {
       "effortLevel": "high"
     }
   },

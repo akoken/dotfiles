@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+export BLENDER_PATH=/Applications/Blender.app/Contents/MacOS/Blender
+export BLENDER_MCP_HOST=127.0.0.1
+export BLENDER_MCP_PORT=9876
+exec "$HOME/.local/share/agent-mcp/blender/1.0.3/bin/python" -I -m blmcp --transport stdio

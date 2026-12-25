@@ -1,0 +1,20 @@
+#!/bin/sh
+
+if [ "${1:-}" = claude ]; then
+    if command -v gh-axi >/dev/null 2>&1; then
+        printf '%s\n' 'Use gh-axi for GitHub details on demand.'
+    fi
+    if command -v chrome-devtools-axi >/dev/null 2>&1; then
+        printf '%s\n' 'Use chrome-devtools-axi for browser details on demand.'
+    fi
+fi
+
+state="${LAVISH_AXI_STATE_DIR:-$HOME/.lavish-axi}/state.json"
+[ -f "$state" ] && command -v lavish-axi >/dev/null 2>&1 || exit 0
+
+jq -rs '
+    select(length == 1) | .[0].sessions | objects
+    | map(objects | select(.status != "ended" and (.pending_prompts | numbers > 0)))
+    | length | select(. > 0)
+    | "Lavish has pending feedback in \(.) \(if . == 1 then "session" else "sessions" end). Run lavish-axi for details."
+' 2>/dev/null <"$state" || :

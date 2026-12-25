@@ -1,5 +1,5 @@
 {
-  "lastChangelogVersion": "1.7.0",
+  "lastChangelogVersion": "1.10.0",
   "theme": "dark",
   "terminal": {
     "showTerminalProgress": true
@@ -9,8 +9,8 @@
   "defaultProjectTrust": "ask",
   "tuiMode": "fullscreen",
   "quietStartup": true,
-  "defaultProvider": "openrouter",
-  "defaultModel": "x-ai/grok-4.5",
+  "defaultProvider": "strata",
+  "defaultModel": "qwen4-35b-a3b-ultra",
   "defaultThinkingLevel": "high",
   "modelThinkingLevels": {
     "strata/qwen4-35b-a3b-ultra": "xhigh"

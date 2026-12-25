@@ -26,7 +26,7 @@ GUARD = pathlib.Path(
 )
 MARKER = "SYNTH-MARKER-config-guard-91d2"
 TASK = "task-a"
-HOOKS = ("agent-config-guard", "agent-env-guard", "agent-env-tripwire")
+HOOKS = ("agent-config-guard", "agent-env-guard", "agent-env-tripwire", "agent-session-context")
 
 
 def load_guard():

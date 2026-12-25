@@ -8,3 +8,4 @@
 - Claude plugin commands, agents, and hooks are not installed by this skill copy.
 - Variant: productivity handoff. SessionStart/SessionEnd automation requires the upstream plugin; manual handoff generation works as a standalone skill.
 - Local adaptation: a line-specific `gitleaks:allow` comment identifies an upstream synthetic redaction fixture; runtime behavior is unchanged.
+- Local adaptation: `SKILL.md` drops the upstream slash commands, agent and session hooks that this copy does not install, and names `scripts/setup.py` for setup.

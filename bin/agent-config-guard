@@ -23,7 +23,7 @@ PROJECT_AGENT_CONFIG = re.compile(
     r"\.codex/rules(?:/|$)|\.cursor/(?:hooks\.json|cli-config\.json)$|\.gemini/settings\.json$|\.git/hooks(?:/|$))")
 USER_CLAUDE_CONFIG = re.compile(r"^\.claude/(?:settings[^/]*\.json$|hooks(?:/|$)|claude\.md$|keybindings\.json$|agents(?:/|$)|commands(?:/|$)|skills(?:/|$)|plugins(?:/|$))")
 USER_CODEX_CONFIG = re.compile(r"^\.codex[^/]*/(?:config\.toml$|hooks\.json$|agents\.md$|rules(?:/|$)|skills(?:/|$)|agents(?:/|$))")
-HOOK_NAMES = ("agent-config-guard", "agent-env-guard", "agent-env-tripwire")
+HOOK_NAMES = ("agent-config-guard", "agent-env-guard", "agent-env-tripwire", "agent-session-context")
 USER_HOOKS = frozenset("bin/" + n for n in HOOK_NAMES)
 SHELL_RC = re.compile(r"^(?:\.zshrc|\.zshenv|\.zprofile|\.zlogin|\.zlogout|\.bashrc|\.bash_profile|\.bash_login|\.profile|\.config/fish(?:/|$))")
 FM_SPAWN_GUARD = re.compile(r"^state/[^/]+\.(?:git-hooks(?:/|$)|push-guard$|claude-settings\.json$)")
